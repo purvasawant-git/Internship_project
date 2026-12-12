@@ -1,3 +1,23 @@
+1. MySQL Table & Column Mismatches (01_mysql_attendance.sql vs. Django ORM)
+
+Django's ORM builds SQL queries using the exact table and column names in backend_django/apps/*/models.py. If you point Django straight at a database created from 01_mysql_attendance.sql:
+
+Missing tables: Queries to Django-only tables (rbac_roles, rbac_permissions, attendance_configs, attendance_adjustments, payroll_line_items, payroll_loans, etc.) fail immediately with Table 'attendance.<name>' doesn't exist.
+Missing columns: Even on shared tables, Django expects columns that don't exist in the SQL file (e.g., drivers.emp_code, attendance_master.duty_minutes, driver_leave.date, payroll_runs.month, admin_users.token_version), causing Unknown column errors.
+Migrations collide: Because every Django model currently has managed = True (the default), running manage.py migrate on top of 01_mysql_attendance.sql will fail on CREATE TABLE because tables like audit_log, branches, and drivers already exist.
+
+2. MongoDB (mongo_init.js) Is Not Supported by Django's ORM
+Django's built-in ORM (django.db) only speaks SQL—it cannot query or migrate MongoDB collections (autoriders_docs).
+Using the collections in mongo_init.js (attendance_configs, attendance_audits, salary_configs, tax_regime_rules, expense_ocr_results, and the 5 time-series collections) requires adding pymongo to requirements.txt and writing explicit Python service calls instead of Django models.
+
+3. Single DATABASE_URL vs. 3 Restricted MySQL Users
+base.py connects with a single DATABASE_URL (plus an optional READ_REPLICA_URL).
+If you plug in svc_operations, svc_attendance, or svc_payroll as DATABASE_URL, Django will get command denied errors whenever another app's endpoint runs (unless db_router.py routes each app to its own DB alias, or you use a combined app user).
+
+4. Redis (redis.conf) Already Works Directly
+Unlike MySQL and MongoDB, Redis has no fixed table schema, so Django already uses redis.conf directly for caching, login rate-limiting, JWT token-version checks, and Celery.
+
+
 # AutoRiders — Project Context (read this first, every session)
 
 ## Business
