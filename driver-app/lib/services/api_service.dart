@@ -1,0 +1,146 @@
+import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+class ApiService {
+  static final ApiService _instance = ApiService._internal();
+  factory ApiService() => _instance;
+
+  // Global callback triggered when any request returns 401 Unauthorized
+  static VoidCallback? onUnauthorized;
+
+  late final Dio dio;
+  // flutter_secure_storage v10+ uses AES-GCM cipher by default on Android.
+  final FlutterSecureStorage storage = const FlutterSecureStorage();
+
+  // Candidate URLs only active in debug builds (kDebugMode)
+  static List<String> get candidateUrls {
+    if (!kDebugMode) {
+      return const [];
+    }
+    return const [
+      'http://127.0.0.1:8000',
+      'http://10.197.51.51:8000',
+      'http://192.168.54.41:8000',
+      'http://192.168.54.51:8000',
+      'http://10.0.2.2:8000',
+      'http://192.168.54.30:8000',
+      'http://192.168.54.14:8000',
+    ];
+  }
+
+  // Allow configuring API URL via --dart-define=API_BASE_URL=... (or API_URL)
+  static String get defaultBaseUrl {
+    const envUrl = String.fromEnvironment('API_BASE_URL', defaultValue: String.fromEnvironment('API_URL'));
+    if (envUrl.isNotEmpty) return envUrl;
+    return 'http://127.0.0.1:8000';
+  }
+
+  ApiService._internal() {
+    dio = Dio(
+      BaseOptions(
+        baseUrl: defaultBaseUrl,
+        // Generous timeouts for mobile cellular data and TLS handshakes
+        connectTimeout: const Duration(seconds: 15),
+        receiveTimeout: const Duration(seconds: 20),
+        sendTimeout: const Duration(seconds: 20),
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+        },
+      ),
+    );
+
+    // Request interceptor to attach JWT token
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) async {
+          final token = await storage.read(key: 'jwt_token');
+          if (token != null && token.isNotEmpty) {
+            options.headers['Authorization'] = 'Bearer $token';
+          }
+          return handler.next(options);
+        },
+        onError: (DioException e, handler) async {
+          // If token expired, invalidated via password reset, or driver deactivated
+          if (e.response?.statusCode == 401) {
+            await storage.delete(key: 'jwt_token');
+            onUnauthorized?.call();
+            return handler.next(e);
+          }
+
+          // Auto-fallback: only in debug builds if no explicit URL was provided
+          const isExplicitEnv = String.fromEnvironment('API_BASE_URL', defaultValue: String.fromEnvironment('API_URL'));
+          if (kDebugMode &&
+              isExplicitEnv.isEmpty &&
+              (e.type == DioExceptionType.connectionError ||
+                  e.type == DioExceptionType.connectionTimeout)) {
+            final tried = (e.requestOptions.extra['tried_candidates'] as List<String>?) ??
+                <String>[dio.options.baseUrl];
+
+            for (final candidate in candidateUrls) {
+              if (!tried.contains(candidate)) {
+                tried.add(candidate);
+                try {
+                  final opts = e.requestOptions;
+                  opts.baseUrl = candidate;
+                  opts.extra['tried_candidates'] = tried;
+                  opts.connectTimeout = const Duration(seconds: 3);
+                  final response = await dio.fetch(opts);
+                  // Connection succeeded! Update baseUrl for all subsequent requests
+                  dio.options.baseUrl = candidate;
+                  return handler.resolve(response);
+                } on DioException catch (candidateErr) {
+                  // If the server answered with an HTTP response (401, 400, 403, 500),
+                  // the host IS REACHABLE! Update baseUrl and return the server error immediately.
+                  if (candidateErr.response != null) {
+                    dio.options.baseUrl = candidate;
+                    return handler.next(candidateErr);
+                  }
+                  continue;
+                } catch (_) {
+                  continue;
+                }
+              }
+            }
+          }
+
+          return handler.next(e);
+        },
+      ),
+    );
+  }
+
+  // Human-readable error from a DioException
+  static String friendlyError(DioException e) {
+    if (e.type == DioExceptionType.connectionTimeout ||
+        e.type == DioExceptionType.sendTimeout ||
+        e.type == DioExceptionType.receiveTimeout) {
+      return 'Server is taking too long. Please try again.';
+    }
+    if (e.type == DioExceptionType.connectionError) {
+      return 'Cannot reach server. Make sure you are connected to the network.';
+    }
+    final detail = e.response?.data?['detail'];
+    if (detail is String && detail.isNotEmpty) return detail;
+    final status = e.response?.statusCode;
+    if (status == 401) return 'Wrong mobile number or password. Please try again.';
+    if (status == 403) return 'Access denied.';
+    if (status == 404) return 'Not found. Check server configuration.';
+    if (status != null) return 'Server error ($status). Please try again.';
+    return 'Unable to connect to server.';
+  }
+
+  // Token storage helpers
+  Future<void> saveToken(String token) async {
+    await storage.write(key: 'jwt_token', value: token);
+  }
+
+  Future<String?> getToken() async {
+    return await storage.read(key: 'jwt_token');
+  }
+
+  Future<void> clearToken() async {
+    await storage.delete(key: 'jwt_token');
+  }
+}
