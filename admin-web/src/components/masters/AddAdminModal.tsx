@@ -1,10 +1,8 @@
 import { useState, useEffect } from 'react'
 import { apiClient } from '../../api/client'
 import { useAuth } from '../../auth/AuthContext'
-import type { AdminPermissions, AdminRole } from '../../auth/rbac'
+import type { AdminRole } from '../../auth/rbac'
 import {
-  DEFAULT_OPERATOR_PERMISSIONS,
-  canGrantPermission,
   getAllowedBranchIds,
   getAllowedCreationRoles,
   getEffectiveBranches,
@@ -40,7 +38,7 @@ export function AddAdminModal({ branches, onClose, onSuccess }: AddAdminModalPro
   // Creation roles allowed for this user
   const allowedRoles = getAllowedCreationRoles(user)
   const [role, setRole] = useState<AdminRole>(
-    allowedRoles[0]?.value || 'admin'
+    allowedRoles.find((r) => r.value === 'branch_admin')?.value || allowedRoles[0]?.value || 'branch_admin'
   )
 
   // Branch assignment
@@ -51,20 +49,6 @@ export function AddAdminModal({ branches, onClose, onSuccess }: AddAdminModalPro
 
   // Category scope
   const [selectedCategoryIds, setSelectedCategoryIds] = useState<number[]>([])
-
-  // Permission toggles
-  const [permissions, setPermissions] = useState<AdminPermissions>({
-    can_manage_admins: false,
-    can_edit_drivers: true,
-    can_view_drivers: true,
-    can_edit_shifts: true,
-    can_view_shifts: true,
-    can_edit_attendance: true,
-    can_view_attendance: true,
-    can_edit_categories: false,
-    can_view_categories: false,
-    can_export: true,
-  })
 
   // Ownership transfer confirmation dialog
   const [showOwnershipConfirm, setShowOwnershipConfirm] = useState(false)
@@ -86,29 +70,10 @@ export function AddAdminModal({ branches, onClose, onSuccess }: AddAdminModalPro
     loadCategories()
   }, [])
 
-  // Auto-adjust default branches/permissions when role changes
+  // Auto-adjust default branch when role changes
   useEffect(() => {
-    if (role === 'branch_admin' || role === 'branch_operator') {
-      if (selectedBranchIds.length === 0 && effectiveBranches.length > 0) {
-        setSelectedBranchIds([effectiveBranches[0].id])
-      }
-    }
-
-    if (role === 'operator' || role === 'branch_operator') {
-      setPermissions({ ...DEFAULT_OPERATOR_PERMISSIONS })
-    } else if (role === 'super_admin') {
-      setPermissions({
-        can_manage_admins: true,
-        can_edit_drivers: true,
-        can_view_drivers: true,
-        can_edit_shifts: true,
-        can_view_shifts: true,
-        can_edit_attendance: true,
-        can_view_attendance: true,
-        can_edit_categories: true,
-        can_view_categories: true,
-        can_export: true,
-      })
+    if (role !== 'super_admin' && selectedBranchIds.length === 0 && effectiveBranches.length > 0) {
+      setSelectedBranchIds([effectiveBranches[0].id])
     }
   }, [role, effectiveBranches])
 
@@ -134,39 +99,6 @@ export function AddAdminModal({ branches, onClose, onSuccess }: AddAdminModalPro
     } else {
       setSelectedCategoryIds([...selectedCategoryIds, catId])
     }
-  }
-
-  const togglePermission = (key: keyof AdminPermissions) => {
-    if (role === 'super_admin') return
-    // Guard against granting permissions creator doesn't have
-    if (!canGrantPermission(user, key)) return
-
-    setPermissions((prev) => {
-      const nextVal = !prev[key]
-      const updated = { ...prev, [key]: nextVal }
-
-      // Ticking an Edit permission should automatically tick the matching View permission.
-      // Unticking View should also untick Edit.
-      if (key === 'can_edit_drivers' && nextVal) {
-        updated.can_view_drivers = true
-      } else if (key === 'can_view_drivers' && !nextVal) {
-        updated.can_edit_drivers = false
-      } else if (key === 'can_edit_shifts' && nextVal) {
-        updated.can_view_shifts = true
-      } else if (key === 'can_view_shifts' && !nextVal) {
-        updated.can_edit_shifts = false
-      } else if (key === 'can_edit_attendance' && nextVal) {
-        updated.can_view_attendance = true
-      } else if (key === 'can_view_attendance' && !nextVal) {
-        updated.can_edit_attendance = false
-      } else if (key === 'can_edit_categories' && nextVal) {
-        updated.can_view_categories = true
-      } else if (key === 'can_view_categories' && !nextVal) {
-        updated.can_edit_categories = false
-      }
-
-      return updated
-    })
   }
 
   const validateAndProceed = (e: React.FormEvent) => {
@@ -210,7 +142,7 @@ export function AddAdminModal({ branches, onClose, onSuccess }: AddAdminModalPro
       return
     }
 
-    if ((role === 'branch_admin' || role === 'branch_operator' || isCreatorBranchScoped) && selectedBranchIds.length === 0) {
+    if ((role !== 'super_admin' || isCreatorBranchScoped) && selectedBranchIds.length === 0) {
       setErrorMessage(
         isCreatorBranchScoped
           ? 'As a branch-scoped administrator, you must assign at least one branch within your authorized scope.'
@@ -241,14 +173,13 @@ export function AddAdminModal({ branches, onClose, onSuccess }: AddAdminModalPro
         role,
         mobile: mobile.trim() || null,
         allowed_branch_ids:
-          role === 'branch_admin' || role === 'branch_operator' || isCreatorBranchScoped
+          role !== 'super_admin' || isCreatorBranchScoped
             ? selectedBranchIds
             : selectedBranchIds.length > 0
             ? selectedBranchIds
             : null,
         branch_id: selectedBranchIds.length > 0 ? selectedBranchIds[0] : null,
         allowed_category_ids: selectedCategoryIds.length > 0 ? selectedCategoryIds : null,
-        permissions: role === 'super_admin' ? null : permissions,
       }
 
       await apiClient.post('/v1/admin/admins', payload)
@@ -270,11 +201,6 @@ export function AddAdminModal({ branches, onClose, onSuccess }: AddAdminModalPro
     } finally {
       setIsSubmitting(false)
     }
-  }
-
-  const isPermDisabled = (permKey: keyof AdminPermissions): boolean => {
-    if (role === 'super_admin') return true
-    return !canGrantPermission(user, permKey)
   }
 
   return (
@@ -389,7 +315,7 @@ export function AddAdminModal({ branches, onClose, onSuccess }: AddAdminModalPro
               <div className="flex items-center justify-between">
                 <label className="text-[11px] font-bold text-slate-800 uppercase tracking-wider">
                   BRANCHES{' '}
-                  {(role === 'branch_admin' || role === 'branch_operator') && (
+                  {role !== 'super_admin' && (
                     <span className="text-rose-500">*</span>
                   )}
                 </label>
@@ -517,162 +443,8 @@ export function AddAdminModal({ branches, onClose, onSuccess }: AddAdminModalPro
             )}
 
             {/* Permissions Matrix */}
-            <div className="flex flex-col gap-2">
-              <label className="text-[11px] font-semibold text-slate-700 uppercase tracking-wider">
-                Granted Privileges & Permissions
-              </label>
-
-              <div className="flex flex-col divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden bg-white">
-                {/* 1. Administrator Management */}
-                <div className="p-3 flex items-center justify-between">
-                  <div className="flex flex-col">
-                    <span className="font-semibold text-slate-800">Administrator Management</span>
-                    <span className="text-[10px] text-slate-500">Create & configure administrative accounts</span>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={role === 'super_admin' ? true : !!permissions.can_manage_admins}
-                    disabled={isPermDisabled('can_manage_admins')}
-                    onChange={() => togglePermission('can_manage_admins')}
-                    className="w-4 h-4 text-slate-900 rounded border-slate-300 focus:ring-0 cursor-pointer disabled:opacity-50"
-                  />
-                </div>
-
-                {/* 2. Driver Registry Edit */}
-                <div className="p-3 flex items-center justify-between">
-                  <div className="flex flex-col">
-                    <span className="font-semibold text-slate-800">Driver Registry Edit</span>
-                    <span className="text-[10px] text-slate-500">Add, edit, deactivate driver profiles</span>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={role === 'super_admin' ? true : !!permissions.can_edit_drivers}
-                    disabled={isPermDisabled('can_edit_drivers')}
-                    onChange={() => togglePermission('can_edit_drivers')}
-                    className="w-4 h-4 text-slate-900 rounded border-slate-300 focus:ring-0 cursor-pointer disabled:opacity-50"
-                  />
-                </div>
-
-                {/* 3. Driver Registry View */}
-                <div className="p-3 flex items-center justify-between">
-                  <div className="flex flex-col">
-                    <span className="font-semibold text-slate-800">Driver Registry View</span>
-                    <span className="text-[10px] text-slate-500">View driver panel without editing</span>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={role === 'super_admin' ? true : (!!permissions.can_view_drivers || !!permissions.can_edit_drivers)}
-                    disabled={isPermDisabled('can_view_drivers')}
-                    onChange={() => togglePermission('can_view_drivers')}
-                    className="w-4 h-4 text-slate-900 rounded border-slate-300 focus:ring-0 cursor-pointer disabled:opacity-50"
-                  />
-                </div>
-
-                {/* 4. Operations & Shift Edit */}
-                <div className="p-3 flex items-center justify-between">
-                  <div className="flex flex-col">
-                    <span className="font-semibold text-slate-800">Operations & Shift Edit</span>
-                    <span className="text-[10px] text-slate-500">Change, edit, deactivate and add operations and shifts</span>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={role === 'super_admin' ? true : !!permissions.can_edit_shifts}
-                    disabled={isPermDisabled('can_edit_shifts')}
-                    onChange={() => togglePermission('can_edit_shifts')}
-                    className="w-4 h-4 text-slate-900 rounded border-slate-300 focus:ring-0 cursor-pointer disabled:opacity-50"
-                  />
-                </div>
-
-                {/* 5. Operations & Shift View */}
-                <div className="p-3 flex items-center justify-between">
-                  <div className="flex flex-col">
-                    <span className="font-semibold text-slate-800">Operations & Shift View</span>
-                    <span className="text-[10px] text-slate-500">View operations and shifts data without editing</span>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={role === 'super_admin' ? true : (!!permissions.can_view_shifts || !!permissions.can_edit_shifts)}
-                    disabled={isPermDisabled('can_view_shifts')}
-                    onChange={() => togglePermission('can_view_shifts')}
-                    className="w-4 h-4 text-slate-900 rounded border-slate-300 focus:ring-0 cursor-pointer disabled:opacity-50"
-                  />
-                </div>
-
-                {/* 6. Operations & Attendance Edit */}
-                <div className="p-3 flex items-center justify-between">
-                  <div className="flex flex-col">
-                    <span className="font-semibold text-slate-800">Operations & Attendance Edit</span>
-                    <span className="text-[10px] text-slate-500">View monthly grid, edit/mark attendance, add manual shifts, and export reports</span>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={role === 'super_admin' ? true : !!permissions.can_edit_attendance}
-                    disabled={isPermDisabled('can_edit_attendance')}
-                    onChange={() => togglePermission('can_edit_attendance')}
-                    className="w-4 h-4 text-slate-900 rounded border-slate-300 focus:ring-0 cursor-pointer disabled:opacity-50"
-                  />
-                </div>
-
-                {/* 7. Operations & Attendance View */}
-                <div className="p-3 flex items-center justify-between">
-                  <div className="flex flex-col">
-                    <span className="font-semibold text-slate-800">Operations & Attendance View</span>
-                    <span className="text-[10px] text-slate-500">View monthly attendance grid and export reports without editing</span>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={role === 'super_admin' ? true : (!!permissions.can_view_attendance || !!permissions.can_edit_attendance)}
-                    disabled={isPermDisabled('can_view_attendance')}
-                    onChange={() => togglePermission('can_view_attendance')}
-                    className="w-4 h-4 text-slate-900 rounded border-slate-300 focus:ring-0 cursor-pointer disabled:opacity-50"
-                  />
-                </div>
-
-                {/* 8. Category Edit */}
-                <div className="p-3 flex items-center justify-between">
-                  <div className="flex flex-col">
-                    <span className="font-semibold text-slate-800">Category Edit</span>
-                    <span className="text-[10px] text-slate-500">Add, edit, and deactivate categories</span>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={role === 'super_admin' ? true : !!permissions.can_edit_categories}
-                    disabled={isPermDisabled('can_edit_categories')}
-                    onChange={() => togglePermission('can_edit_categories')}
-                    className="w-4 h-4 text-slate-900 rounded border-slate-300 focus:ring-0 cursor-pointer disabled:opacity-50"
-                  />
-                </div>
-
-                {/* 9. Category View */}
-                <div className="p-3 flex items-center justify-between">
-                  <div className="flex flex-col">
-                    <span className="font-semibold text-slate-800">Category View</span>
-                    <span className="text-[10px] text-slate-500">View category panel and totals without editing</span>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={role === 'super_admin' ? true : (!!permissions.can_view_categories || !!permissions.can_edit_categories)}
-                    disabled={isPermDisabled('can_view_categories')}
-                    onChange={() => togglePermission('can_view_categories')}
-                    className="w-4 h-4 text-slate-900 rounded border-slate-300 focus:ring-0 cursor-pointer disabled:opacity-50"
-                  />
-                </div>
-
-                {/* 10. Data Exporting */}
-                <div className="p-3 flex items-center justify-between">
-                  <div className="flex flex-col">
-                    <span className="font-semibold text-slate-800">Data Exporting</span>
-                    <span className="text-[10px] text-slate-500">Download CSV/Excel data exports for permitted panels</span>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={role === 'super_admin' ? true : !!permissions.can_export}
-                    disabled={isPermDisabled('can_export')}
-                    onChange={() => togglePermission('can_export')}
-                    className="w-4 h-4 text-slate-900 rounded border-slate-300 focus:ring-0 cursor-pointer disabled:opacity-50"
-                  />
-                </div>
-              </div>
+            <div className="p-3 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-600">
+              Permissions are automatically enforced by the selected role (<span className="font-semibold text-slate-800">{role}</span>) per the RBAC policy matrix.
             </div>
 
             {/* Initial Password */}

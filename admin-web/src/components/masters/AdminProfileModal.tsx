@@ -3,10 +3,10 @@ import { apiClient } from '../../api/client'
 import { useAuth } from '../../auth/AuthContext'
 import type { AdminPermissions, AdminRole } from '../../auth/rbac'
 import {
-  DEFAULT_OPERATOR_PERMISSIONS,
   can,
   canGrantPermission,
   getAllowedBranchIds,
+  getAllowedCreationRoles,
   getEffectiveBranches,
 } from '../../auth/rbac'
 import { formatIstDate, formatIstFull } from '../../utils/dateUtils'
@@ -83,7 +83,7 @@ export function AdminProfileModal({
   // Edit fields
   const [editName, setEditName] = useState('')
   const [editMobile, setEditMobile] = useState('')
-  const [editRole, setEditRole] = useState<AdminRole>('admin')
+  const [editRole, setEditRole] = useState<AdminRole>('branch_admin')
   const [editAllowedBranchIds, setEditAllowedBranchIds] = useState<number[]>([])
   const [editAllowedCategoryIds, setEditAllowedCategoryIds] = useState<number[]>([])
   const [editPermissions, setEditPermissions] = useState<AdminPermissions>({})
@@ -163,12 +163,7 @@ export function AdminProfileModal({
 
   // Adjust permissions on editRole change
   useEffect(() => {
-    if (editRole === 'operator' || editRole === 'branch_operator') {
-      setEditPermissions((prev) => ({
-        ...DEFAULT_OPERATOR_PERMISSIONS,
-        ...prev,
-      }))
-    } else if (editRole === 'super_admin') {
+    if (editRole === 'super_admin') {
       setEditPermissions({
         can_manage_admins: true,
         can_edit_drivers: true,
@@ -249,7 +244,7 @@ export function AdminProfileModal({
       return
     }
 
-    if ((editRole === 'branch_admin' || editRole === 'branch_operator' || isCreatorBranchScoped) && editAllowedBranchIds.length === 0) {
+    if ((editRole !== 'super_admin' || isCreatorBranchScoped) && editAllowedBranchIds.length === 0) {
       setSaveError(
         isCreatorBranchScoped
           ? 'As a branch-scoped administrator, you must assign at least one branch within your authorized scope.'
@@ -281,7 +276,7 @@ export function AdminProfileModal({
       if (!isSelf) {
         payload.role = editRole
         payload.allowed_branch_ids =
-          editRole === 'branch_admin' || editRole === 'branch_operator' || isCreatorBranchScoped
+          editRole !== 'super_admin' || isCreatorBranchScoped
             ? editAllowedBranchIds
             : editAllowedBranchIds.length > 0
             ? editAllowedBranchIds
@@ -334,24 +329,7 @@ export function AdminProfileModal({
 
   // Available selectable roles
   const getSelectableRoles = (): { value: AdminRole; label: string }[] => {
-    if (user?.role === 'super_admin') {
-      return [
-        { value: 'super_admin', label: 'Super Admin (Transfer Ownership)' },
-        { value: 'admin', label: 'Admin (Nationwide)' },
-        { value: 'operator', label: 'Operator (Nationwide Read-Only)' },
-        { value: 'branch_admin', label: 'Branch Admin (Scoped)' },
-        { value: 'branch_operator', label: 'Branch Operator (Scoped Read-Only)' },
-      ]
-    }
-    if (user?.role === 'admin') {
-      return [
-        { value: 'admin', label: 'Admin (Nationwide)' },
-        { value: 'operator', label: 'Operator (Nationwide Read-Only)' },
-        { value: 'branch_admin', label: 'Branch Admin (Scoped)' },
-        { value: 'branch_operator', label: 'Branch Operator (Scoped Read-Only)' },
-      ]
-    }
-    return [{ value: 'branch_operator', label: 'Branch Operator (Scoped Read-Only)' }]
+    return getAllowedCreationRoles(user).map((r) => ({ value: r.value, label: r.label }))
   }
 
   const isPermDisabled = (permKey: keyof AdminPermissions): boolean => {

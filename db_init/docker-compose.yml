@@ -1,4 +1,18 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: autoriders_postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: autoriders
+      POSTGRES_USER: svc_migrate
+      POSTGRES_PASSWORD: ${POSTGRES_MIGRATE_PASSWORD:-dev_migrate_pass}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres_init.sql:/docker-entrypoint-initdb.d/postgres_init.sql:ro
+    restart: unless-stopped
+
   redis:
     image: redis:7-alpine
     container_name: autoriders_redis
@@ -20,4 +34,5 @@ services:
     restart: unless-stopped
 
 volumes:
+  postgres_data:
   mongo_data:

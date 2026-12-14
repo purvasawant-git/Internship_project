@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { apiClient } from '../api/client'
 import {
   INITIAL_LIVE_DRIVERS,
   filterLiveDrivers,
@@ -6,11 +7,28 @@ import {
 } from '../data/liveDriversData'
 
 export function useLiveDriversFilter() {
-  const [drivers] = useState<LiveDriverRecord[]>(INITIAL_LIVE_DRIVERS)
+  const [drivers, setDrivers] = useState<LiveDriverRecord[]>(INITIAL_LIVE_DRIVERS)
   const [search, setSearch] = useState('')
   const [branch, setBranch] = useState('All Branches')
   const [category, setCategory] = useState('All Categories')
   const [status, setStatus] = useState('All Statuses')
+
+  useEffect(() => {
+    let active = true
+    apiClient
+      .get('/v1/admin/live/drivers')
+      .then((res) => {
+        if (active && Array.isArray(res.data?.items)) {
+          setDrivers(res.data.items)
+        }
+      })
+      .catch(() => {
+        // Keep initial empty/fallback state on network error
+      })
+    return () => {
+      active = false
+    }
+  }, [])
 
   const filteredDrivers = useMemo(
     () => filterLiveDrivers(drivers, { search, branch, category, status }),

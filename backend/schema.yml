@@ -1,0 +1,1006 @@
+openapi: 3.0.3
+info:
+  title: AutoRiders Driver Attendance & Payroll API
+  version: 2.0.0
+  description: Django REST API migrated from FastAPI with 100% endpoint parity.
+paths:
+  /:
+    get:
+      operationId: root_retrieve
+      summary: Root online status
+      tags:
+      - Health
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      - {}
+      responses:
+        '200':
+          description: No response body
+  /attendance:
+    get:
+      operationId: attendance_retrieve
+      description: GET /v1/admin/attendance — strictly READ-ONLY (no DB writes inside
+        GET).
+      tags:
+      - attendance
+      responses:
+        '200':
+          description: No response body
+  /attendance/auto-mark:
+    post:
+      operationId: attendance_auto_mark_create
+      tags:
+      - attendance
+      responses:
+        '200':
+          description: No response body
+  /attendance/day:
+    put:
+      operationId: attendance_day_update
+      tags:
+      - attendance
+      responses:
+        '200':
+          description: No response body
+  /attendance/days:
+    put:
+      operationId: attendance_days_update
+      tags:
+      - attendance
+      responses:
+        '200':
+          description: No response body
+  /attendance/export:
+    get:
+      operationId: attendance_export_retrieve
+      tags:
+      - attendance
+      responses:
+        '200':
+          description: No response body
+  /health:
+    get:
+      operationId: health_retrieve
+      summary: Health check
+      tags:
+      - Health
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      - {}
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/admins:
+    get:
+      operationId: v1_admin_admins_retrieve
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+    post:
+      operationId: v1_admin_admins_create
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/admins/{admin_id}:
+    get:
+      operationId: v1_admin_admins_retrieve_2
+      parameters:
+      - in: path
+        name: admin_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+    patch:
+      operationId: v1_admin_admins_partial_update
+      parameters:
+      - in: path
+        name: admin_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/admins/{admin_id}/activate:
+    post:
+      operationId: v1_admin_admins_activate_create
+      parameters:
+      - in: path
+        name: admin_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/admins/{admin_id}/deactivate:
+    post:
+      operationId: v1_admin_admins_deactivate_create
+      parameters:
+      - in: path
+        name: admin_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/admins/{admin_id}/reset-password:
+    post:
+      operationId: v1_admin_admins_reset_password_create
+      parameters:
+      - in: path
+        name: admin_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/admins/export:
+    get:
+      operationId: v1_admin_admins_export_retrieve
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/admins/transfer-ownership:
+    post:
+      operationId: v1_admin_admins_transfer_ownership_create
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/attendance:
+    get:
+      operationId: v1_admin_attendance_retrieve
+      description: GET /v1/admin/attendance — strictly READ-ONLY (no DB writes inside
+        GET).
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/attendance-config:
+    get:
+      operationId: v1_admin_attendance_config_retrieve
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+    post:
+      operationId: v1_admin_attendance_config_create
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/attendance-config/holidays:
+    get:
+      operationId: v1_admin_attendance_config_holidays_retrieve
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+    post:
+      operationId: v1_admin_attendance_config_holidays_create
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/attendance-config/leaves:
+    get:
+      operationId: v1_admin_attendance_config_leaves_retrieve
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+    post:
+      operationId: v1_admin_attendance_config_leaves_create
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/attendance/auto-mark:
+    post:
+      operationId: v1_admin_attendance_auto_mark_create
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/attendance/day:
+    put:
+      operationId: v1_admin_attendance_day_update
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/attendance/days:
+    put:
+      operationId: v1_admin_attendance_days_update
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/attendance/export:
+    get:
+      operationId: v1_admin_attendance_export_retrieve
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/attendance/inspect:
+    get:
+      operationId: v1_admin_attendance_inspect_retrieve
+      description: GET /v1/admin/attendance/inspect — strictly READ-ONLY dry-run.
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/attendance/who-is-in:
+    get:
+      operationId: v1_admin_attendance_who_is_in_retrieve
+      description: GET /v1/admin/attendance/who-is-in — live Who Is In breakdown for
+        Chauffeur -> Attendance -> Who Is In.
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/audit-logs:
+    get:
+      operationId: v1_admin_audit_logs_retrieve
+      description: GET /v1/admin/audit-logs — SQL-paginated (never loads full table
+        into RAM).
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/auth/change-password:
+    post:
+      operationId: v1_admin_auth_change_password_create
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/auth/login:
+    post:
+      operationId: v1_admin_auth_login_create
+      tags:
+      - v1
+      security:
+      - {}
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/auth/me:
+    get:
+      operationId: v1_admin_auth_me_retrieve
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/branches:
+    get:
+      operationId: v1_admin_branches_retrieve
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+    post:
+      operationId: v1_admin_branches_create
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/branches/{branch_id}:
+    put:
+      operationId: v1_admin_branches_update
+      parameters:
+      - in: path
+        name: branch_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+    delete:
+      operationId: v1_admin_branches_destroy
+      parameters:
+      - in: path
+        name: branch_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - v1
+      responses:
+        '204':
+          description: No response body
+  /v1/admin/categories:
+    get:
+      operationId: v1_admin_categories_retrieve
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+    post:
+      operationId: v1_admin_categories_create
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/categories/{category_id}:
+    put:
+      operationId: v1_admin_categories_update
+      parameters:
+      - in: path
+        name: category_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+    delete:
+      operationId: v1_admin_categories_destroy
+      parameters:
+      - in: path
+        name: category_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - v1
+      responses:
+        '204':
+          description: No response body
+  /v1/admin/categories/export:
+    get:
+      operationId: v1_admin_categories_export_retrieve
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/dashboard/analytics:
+    get:
+      operationId: v1_admin_dashboard_analytics_retrieve
+      description: GET /v1/admin/dashboard/analytics — live aggregated metrics for
+        Dashboard -> Overview.
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/dashboard/on-duty:
+    get:
+      operationId: v1_admin_dashboard_on_duty_retrieve
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/dashboard/summary:
+    get:
+      operationId: v1_admin_dashboard_summary_retrieve
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/drivers:
+    get:
+      operationId: v1_admin_drivers_retrieve
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+    post:
+      operationId: v1_admin_drivers_create
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/drivers/{driver_id}:
+    get:
+      operationId: v1_admin_drivers_retrieve_2
+      parameters:
+      - in: path
+        name: driver_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+    patch:
+      operationId: v1_admin_drivers_partial_update
+      parameters:
+      - in: path
+        name: driver_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/drivers/{driver_id}/activate:
+    post:
+      operationId: v1_admin_drivers_activate_create
+      parameters:
+      - in: path
+        name: driver_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/drivers/{driver_id}/deactivate:
+    post:
+      operationId: v1_admin_drivers_deactivate_create
+      parameters:
+      - in: path
+        name: driver_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/drivers/{driver_id}/reset-password:
+    post:
+      operationId: v1_admin_drivers_reset_password_create
+      parameters:
+      - in: path
+        name: driver_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/drivers/export:
+    get:
+      operationId: v1_admin_drivers_export_retrieve
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/holidays/{holiday_id}:
+    delete:
+      operationId: v1_admin_holidays_destroy
+      description: DELETE /v1/admin/holidays/<holiday_id> — remove a holiday.
+      parameters:
+      - in: path
+        name: holiday_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - v1
+      responses:
+        '204':
+          description: No response body
+  /v1/admin/leaves/calendar:
+    get:
+      operationId: v1_admin_leaves_calendar_retrieve
+      description: GET /v1/admin/leaves/calendar — monthly driver leaves for Leave
+        Calendar tab.
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/leaves/employee/{driver_id}:
+    get:
+      operationId: v1_admin_leaves_employee_retrieve
+      description: GET /v1/admin/leaves/employee/<driver_id> — leave overview & transactions
+        for Employee Leave tab.
+      parameters:
+      - in: path
+        name: driver_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/leaves/grant:
+    post:
+      operationId: v1_admin_leaves_grant_create
+      description: POST /v1/admin/leaves/grant — grant leave across date range for
+        selected drivers.
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/live/drivers:
+    get:
+      operationId: v1_admin_live_drivers_retrieve
+      description: GET /v1/admin/live/drivers — live status & latest GPS coordinates
+        for Live List & Map tabs.
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/payroll/components:
+    get:
+      operationId: v1_admin_payroll_components_retrieve
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+    post:
+      operationId: v1_admin_payroll_components_create
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/payroll/drivers/{driver_id}/salary:
+    get:
+      operationId: v1_admin_payroll_drivers_salary_retrieve
+      parameters:
+      - in: path
+        name: driver_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+    put:
+      operationId: v1_admin_payroll_drivers_salary_update
+      parameters:
+      - in: path
+        name: driver_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/payroll/loans:
+    get:
+      operationId: v1_admin_payroll_loans_retrieve
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+    post:
+      operationId: v1_admin_payroll_loans_create
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/payroll/loans/{loan_id}/schedule:
+    get:
+      operationId: v1_admin_payroll_loans_schedule_retrieve
+      parameters:
+      - in: path
+        name: loan_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/payroll/runs:
+    get:
+      operationId: v1_admin_payroll_runs_retrieve
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+    post:
+      operationId: v1_admin_payroll_runs_create
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/payroll/runs/{run_id}:
+    get:
+      operationId: v1_admin_payroll_runs_retrieve_2
+      parameters:
+      - in: path
+        name: run_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/payroll/runs/{run_id}/lock:
+    post:
+      operationId: v1_admin_payroll_runs_lock_create
+      parameters:
+      - in: path
+        name: run_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/payroll/runs/{run_id}/publish:
+    post:
+      operationId: v1_admin_payroll_runs_publish_create
+      parameters:
+      - in: path
+        name: run_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/permissions:
+    get:
+      operationId: v1_admin_permissions_retrieve
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/reports/attendance.csv:
+    get:
+      operationId: v1_admin_reports_attendance.csv_retrieve
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/roles:
+    get:
+      operationId: v1_admin_roles_retrieve
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+    post:
+      operationId: v1_admin_roles_create
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/shifts:
+    get:
+      operationId: v1_admin_shifts_retrieve
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+    post:
+      operationId: v1_admin_shifts_create
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/shifts/{shift_id}:
+    get:
+      operationId: v1_admin_shifts_retrieve_2
+      parameters:
+      - in: path
+        name: shift_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+    patch:
+      operationId: v1_admin_shifts_partial_update
+      parameters:
+      - in: path
+        name: shift_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/shifts/auto-close-stale:
+    post:
+      operationId: v1_admin_shifts_auto_close_stale_create
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/attendance/cancel-punch:
+    post:
+      operationId: v1_attendance_cancel_punch_create
+      tags:
+      - v1
+      security:
+      - {}
+      responses:
+        '200':
+          description: No response body
+  /v1/attendance/history:
+    get:
+      operationId: v1_attendance_history_retrieve
+      tags:
+      - v1
+      security:
+      - {}
+      responses:
+        '200':
+          description: No response body
+  /v1/attendance/punch-in:
+    post:
+      operationId: v1_attendance_punch_in_create
+      tags:
+      - v1
+      security:
+      - {}
+      responses:
+        '200':
+          description: No response body
+  /v1/attendance/punch-out:
+    post:
+      operationId: v1_attendance_punch_out_create
+      tags:
+      - v1
+      security:
+      - {}
+      responses:
+        '200':
+          description: No response body
+  /v1/attendance/today:
+    get:
+      operationId: v1_attendance_today_retrieve
+      tags:
+      - v1
+      security:
+      - {}
+      responses:
+        '200':
+          description: No response body
+  /v1/auth/change-password:
+    post:
+      operationId: v1_auth_change_password_create
+      tags:
+      - v1
+      security:
+      - {}
+      responses:
+        '200':
+          description: No response body
+  /v1/auth/default-category:
+    patch:
+      operationId: v1_auth_default_category_partial_update
+      tags:
+      - v1
+      security:
+      - {}
+      responses:
+        '200':
+          description: No response body
+  /v1/auth/first-login-password:
+    post:
+      operationId: v1_auth_first_login_password_create
+      tags:
+      - v1
+      security:
+      - {}
+      responses:
+        '200':
+          description: No response body
+  /v1/auth/heartbeat:
+    get:
+      operationId: v1_auth_heartbeat_retrieve
+      summary: Zero-DB heartbeat
+      tags:
+      - Health & Reachability
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      - {}
+      responses:
+        '200':
+          description: No response body
+  /v1/auth/login:
+    post:
+      operationId: v1_auth_login_create
+      tags:
+      - v1
+      security:
+      - {}
+      responses:
+        '200':
+          description: No response body
+  /v1/auth/logout:
+    post:
+      operationId: v1_auth_logout_create
+      tags:
+      - v1
+      security:
+      - {}
+      responses:
+        '200':
+          description: No response body
+  /v1/auth/me:
+    get:
+      operationId: v1_auth_me_retrieve
+      tags:
+      - v1
+      security:
+      - {}
+      responses:
+        '200':
+          description: No response body
+  /v1/auth/profile-setup:
+    post:
+      operationId: v1_auth_profile_setup_create
+      tags:
+      - v1
+      security:
+      - {}
+      responses:
+        '200':
+          description: No response body
+  /v1/auth/reset-password:
+    post:
+      operationId: v1_auth_reset_password_create
+      tags:
+      - v1
+      security:
+      - {}
+      responses:
+        '200':
+          description: No response body
+  /v1/auth/verify-password:
+    post:
+      operationId: v1_auth_verify_password_create
+      tags:
+      - v1
+      security:
+      - {}
+      responses:
+        '200':
+          description: No response body
+  /v1/categories:
+    get:
+      operationId: v1_categories_retrieve
+      description: GET /v1/categories — preserves driver-app contract (returns active
+        categories).
+      tags:
+      - v1
+      security:
+      - {}
+      responses:
+        '200':
+          description: No response body
+  /v1/config/app:
+    get:
+      operationId: v1_config_app_retrieve
+      summary: Mobile app polling & sync config
+      tags:
+      - Config
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      - {}
+      responses:
+        '200':
+          description: No response body
+  /v1/heartbeat:
+    get:
+      operationId: v1_heartbeat_retrieve
+      summary: Zero-DB heartbeat
+      tags:
+      - Health & Reachability
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      - {}
+      responses:
+        '200':
+          description: No response body
+  /v1/me:
+    get:
+      operationId: v1_me_retrieve
+      tags:
+      - v1
+      security:
+      - {}
+      responses:
+        '200':
+          description: No response body
+components:
+  securitySchemes:
+    basicAuth:
+      type: http
+      scheme: basic
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: sessionid

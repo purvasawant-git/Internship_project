@@ -19,7 +19,7 @@ function isTokenExpired(tokenStr: string): boolean {
 interface AuthContextType {
   user: AuthUser | null
   token: string | null
-  login: (token: string, user: AuthUser) => void
+  login: (token: string, user: AuthUser, refreshToken?: string) => void
   logout: () => void
   refreshUser: () => Promise<void>
   isAuthenticated: boolean
@@ -47,15 +47,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return saved ? JSON.parse(saved) : null
   })
 
-  const login = (newToken: string, newUser: AuthUser) => {
+  const login = (newToken: string, newUser: AuthUser, refreshToken?: string) => {
     localStorage.setItem('admin_token', newToken)
+    if (refreshToken) {
+      localStorage.setItem('admin_refresh_token', refreshToken)
+    }
     localStorage.setItem('admin_user', JSON.stringify(newUser))
     setToken(newToken)
     setUser(newUser)
   }
 
   const logout = useCallback(() => {
+    const refreshToken = localStorage.getItem('admin_refresh_token')
+    const currentAccess = localStorage.getItem('admin_token')
+    if (refreshToken && currentAccess && !isTokenExpired(currentAccess)) {
+      apiClient.post('/v1/admin/auth/logout', { refresh_token: refreshToken }).catch(() => {})
+    }
     localStorage.removeItem('admin_token')
+    localStorage.removeItem('admin_refresh_token')
     localStorage.removeItem('admin_user')
     setToken(null)
     setUser(null)
@@ -64,7 +73,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const refreshUser = useCallback(async () => {
     const currentToken = localStorage.getItem('admin_token')
     if (!currentToken || isTokenExpired(currentToken)) {
-      logout()
       return
     }
     try {
@@ -78,9 +86,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setUser(updated)
       }
     } catch {
-      // Ignore background sync errors (interceptors handle 401)
+      // Interceptors handle 401 + refresh
     }
-  }, [logout])
+  }, [])
 
   useEffect(() => {
     const handleUnauthorized = () => {
@@ -90,16 +98,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('auth:unauthorized', handleUnauthorized)
   }, [logout])
 
-  // Sync user info and check token expiry on mount / token change / window focus
   useEffect(() => {
-    if (token) {
-      if (isTokenExpired(token)) {
-        logout()
-      } else {
-        refreshUser()
-      }
+    if (token && !isTokenExpired(token)) {
+      refreshUser()
     }
-
     const handleFocus = () => {
       const savedToken = localStorage.getItem('admin_token')
       if (savedToken && !isTokenExpired(savedToken)) {
@@ -108,18 +110,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     window.addEventListener('focus', handleFocus)
     return () => window.removeEventListener('focus', handleFocus)
-  }, [token, refreshUser, logout])
-
-  // Periodic proactive token expiration check (every 60s)
-  useEffect(() => {
-    if (!token) return
-    const interval = setInterval(() => {
-      if (isTokenExpired(token)) {
-        logout()
-      }
-    }, 60000)
-    return () => clearInterval(interval)
-  }, [token, logout])
+  }, [token, refreshUser])
 
   return (
     <AuthContext.Provider value={{ user, token, login, logout, refreshUser, isAuthenticated: !!token }}>

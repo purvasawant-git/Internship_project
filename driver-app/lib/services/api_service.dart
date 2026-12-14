@@ -62,9 +62,43 @@ class ApiService {
           return handler.next(options);
         },
         onError: (DioException e, handler) async {
+          final status = e.response?.statusCode;
+          final path = e.requestOptions.path;
+          final alreadyRetried = e.requestOptions.extra['retried_refresh'] == true;
+
+          // Attempt SimpleJWT refresh rotation on 401 before forcing logout
+          if (status == 401 &&
+              !alreadyRetried &&
+              !path.contains('/v1/auth/login') &&
+              !path.contains('/v1/auth/refresh')) {
+            final refreshToken = await storage.read(key: 'refresh_token');
+            if (refreshToken != null && refreshToken.isNotEmpty) {
+              try {
+                final refreshDio = Dio(BaseOptions(baseUrl: dio.options.baseUrl));
+                final r = await refreshDio.post('/v1/auth/refresh', data: {'refresh': refreshToken});
+                final newAccess = r.data?['access'] as String?;
+                final newRefresh = r.data?['refresh'] as String?;
+                if (newAccess != null && newAccess.isNotEmpty) {
+                  await storage.write(key: 'jwt_token', value: newAccess);
+                  if (newRefresh != null && newRefresh.isNotEmpty) {
+                    await storage.write(key: 'refresh_token', value: newRefresh);
+                  }
+                  final opts = e.requestOptions;
+                  opts.extra['retried_refresh'] = true;
+                  opts.headers['Authorization'] = 'Bearer $newAccess';
+                  final retryRes = await dio.fetch(opts);
+                  return handler.resolve(retryRes);
+                }
+              } catch (_) {
+                // Fall through to unauthorized logout
+              }
+            }
+          }
+
           // If token expired, invalidated via password reset, or driver deactivated
-          if (e.response?.statusCode == 401) {
+          if (status == 401) {
             await storage.delete(key: 'jwt_token');
+            await storage.delete(key: 'refresh_token');
             onUnauthorized?.call();
             return handler.next(e);
           }
@@ -136,11 +170,20 @@ class ApiService {
     await storage.write(key: 'jwt_token', value: token);
   }
 
+  Future<void> saveRefreshToken(String refreshToken) async {
+    await storage.write(key: 'refresh_token', value: refreshToken);
+  }
+
   Future<String?> getToken() async {
     return await storage.read(key: 'jwt_token');
   }
 
+  Future<String?> getRefreshToken() async {
+    return await storage.read(key: 'refresh_token');
+  }
+
   Future<void> clearToken() async {
     await storage.delete(key: 'jwt_token');
+    await storage.delete(key: 'refresh_token');
   }
 }

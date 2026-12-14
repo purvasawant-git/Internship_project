@@ -33,9 +33,10 @@ export default function Login() {
           password: password.trim(),
         })
 
-        const { access_token, user: userData } = res.data
-        const { name, role, email, mobile, branch_id, branch_name, allowed_branch_ids, allowed_category_ids, permissions, must_change_password } = userData || {}
+        const { access_token, refresh_token, user: userData } = res.data
+        const { id, name, role, email, mobile, branch_id, branch_name, allowed_branch_ids, allowed_category_ids, permissions, must_change_password } = userData || {}
         const userObj = {
+          id,
           username: name || credential,
           email: email || cleanCredential,
           mobile,
@@ -47,14 +48,14 @@ export default function Login() {
           permissions,
           must_change_password: !!must_change_password,
         }
-        login(access_token, userObj)
+        login(access_token, userObj, refresh_token)
 
-        // Scoped roles landing paths:
-        // As per Lane 2 Step 4: Branch Admin logs in and lands directly on Ride Category section
         if (role === 'branch_admin') {
           navigate('/categories/rides', { replace: true })
-        } else if (role === 'operator' || role === 'branch_operator') {
-          navigate('/drivers', { replace: true })
+        } else if (role === 'payroll_manager') {
+          navigate('/payroll', { replace: true })
+        } else if (role === 'operator') {
+          navigate('/duties/shifts', { replace: true })
         } else {
           navigate('/dashboard', { replace: true })
         }

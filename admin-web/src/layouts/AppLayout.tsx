@@ -34,8 +34,7 @@ export default function AppLayout() {
     navigate('/login', { replace: true })
   }
 
-  const isAttendancePage =
-    location.pathname === '/attendance' || location.pathname === '/chauffeur/attendance'
+  const isAttendancePage = location.pathname === '/attendance'
 
   // ── All Modules & 3-Tier Hierarchy (Tabs -> SubTabs -> Leaf Tabs) ──────────
   const allModules: ModuleConfig[] = useMemo(
@@ -105,7 +104,7 @@ export default function AppLayout() {
             label: 'Attendance',
             to: '/attendance',
             leafTabs: [
-              { label: 'Overview', to: '/attendance', visible: canViewAttendance },
+              { label: 'Attendance', to: '/attendance', visible: canViewAttendance },
               { label: 'Who Is In', to: '/chauffeur/attendance/who-is-in' },
               { label: 'Overtime', to: '/chauffeur/attendance/overtime' },
             ],

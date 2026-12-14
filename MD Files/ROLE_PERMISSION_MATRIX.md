@@ -1,0 +1,24 @@
+| Permission | SA | BA | OP | PM | VW |
+|---|---|---|---|---|---|
+| view_shifts | ✔ | ✔ | ✔ | — | ✔ |
+| edit_shifts | ✔ | ✔ | ✔ | — | — |
+| view_attendance | ✔ | ✔ | ✔ | ✔ | ✔ |
+| edit_attendance | ✔ | ✔ | — | — | — |
+| view_drivers | ✔ | ✔ | ✔ | ✔ | ✔ |
+| edit_drivers | ✔ | ✔ | — | — | — |
+| view_categories | ✔ | ✔ | ✔ | ✔ | ✔ |
+| edit_categories | ✔ | ✔ | — | — | — |
+| manage_admins | ✔ | ✔ | — | — | — |
+| export_data | ✔ | ✔ | — | ✔ | ✔ |
+| export_payroll | ✔ | ✔ | — | ✔ | ✔ |
+| view_leave | ✔ | ✔ | ✔ | ✔ | ✔ |
+| approve_leave | ✔ | ✔ | — | — | — |
+| view_live | ✔ | ✔ | ✔ | — | ✔ |
+| view_payroll_inputs | ✔ | ✔ | — | ✔ | ✔ |
+| edit_payroll_inputs | ✔ | — | — | ✔ | — |
+| process_payroll | ✔ | — | — | ✔ | — |
+| verify_payroll | ✔ | ✔ | — | ✔ | — |
+| lock_publish_payroll | ✔ | ✔ | — | ✔ | — |
+| view_sensitive_profile | ✔ | — | — | ✔ | — |
+| view_audit_logs | ✔ | ✔ | — | — | — |
+| manage_holidays | ✔ | ✔ | — | — | — |

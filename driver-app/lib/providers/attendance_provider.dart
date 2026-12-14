@@ -126,7 +126,7 @@ class AttendanceProvider with ChangeNotifier {
         payload['category'] = categoryToSend;
       }
 
-      // 2. Send punch-in to FastAPI server
+      // 2. Send punch-in to backend server
       final res = await _api.dio.post(
         '/v1/attendance/punch-in',
         data: payload,

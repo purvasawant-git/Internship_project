@@ -1,9 +1,9 @@
 export type AdminRole =
   | 'super_admin'
-  | 'admin'
-  | 'operator'
   | 'branch_admin'
-  | 'branch_operator'
+  | 'operator'
+  | 'payroll_manager'
+  | 'viewer'
 
 export interface AdminPermissions {
   can_manage_admins?: boolean
@@ -43,7 +43,7 @@ export interface AuthUser {
   allowed_branch_ids?: number[] | null
   allowed_branch_names?: string[] | null
   allowed_category_ids?: number[] | null
-  permissions?: AdminPermissions | null
+  permissions?: string[] | AdminPermissions | null
   must_change_password?: boolean
 }
 
@@ -61,28 +61,72 @@ export type ResourceType =
   | 'categories'
   | 'branches'
   | 'audit_logs'
+  | 'leaves'
+  | 'holidays'
+  | 'live'
 
-export const DEFAULT_OPERATOR_PERMISSIONS: AdminPermissions = {
-  can_manage_admins: false,
-  can_edit_drivers: false,
-  can_view_drivers: true,
-  can_edit_shifts: false,
-  can_view_shifts: true,
-  can_edit_attendance: false,
-  can_view_attendance: true,
-  can_edit_categories: false,
-  can_view_categories: true,
-  can_export: true,
+const RESOURCE_ACTION_TO_CODENAME: Record<string, string> = {
+  'shifts:view': 'view_shifts',
+  'shifts:create': 'edit_shifts',
+  'shifts:edit': 'edit_shifts',
+  'shifts:update': 'edit_shifts',
+  'shifts:delete': 'edit_shifts',
+  'shifts:export': 'export_data',
+  'operations:view': 'view_shifts',
+  'operations:edit': 'edit_shifts',
+  'operations:export': 'export_data',
+  'attendance:view': 'view_attendance',
+  'attendance:create': 'edit_attendance',
+  'attendance:edit': 'edit_attendance',
+  'attendance:update': 'edit_attendance',
+  'attendance:delete': 'edit_attendance',
+  'attendance:export': 'export_data',
+  'drivers:view': 'view_drivers',
+  'drivers:create': 'edit_drivers',
+  'drivers:edit': 'edit_drivers',
+  'drivers:update': 'edit_drivers',
+  'drivers:delete': 'edit_drivers',
+  'drivers:deactivate': 'edit_drivers',
+  'drivers:export': 'export_data',
+  'categories:view': 'view_categories',
+  'categories:create': 'edit_categories',
+  'categories:edit': 'edit_categories',
+  'categories:update': 'edit_categories',
+  'categories:delete': 'edit_categories',
+  'categories:export': 'export_data',
+  'admins:view': 'manage_admins',
+  'admins:create': 'manage_admins',
+  'admins:edit': 'manage_admins',
+  'admins:update': 'manage_admins',
+  'admins:delete': 'manage_admins',
+  'admins:deactivate': 'manage_admins',
+  'admins:export': 'export_data',
+  'payroll:view': 'view_payroll_inputs',
+  'payroll:create': 'edit_payroll_inputs',
+  'payroll:edit': 'edit_payroll_inputs',
+  'payroll:export': 'export_payroll',
+  'loans:view': 'view_payroll_inputs',
+  'loans:create': 'edit_payroll_inputs',
+  'loans:edit': 'edit_payroll_inputs',
+  'leaves:view': 'view_leave',
+  'leaves:edit': 'approve_leave',
+  'holidays:edit': 'manage_holidays',
+  'live:view': 'view_live',
+  'audit_logs:view': 'view_audit_logs',
+}
+
+export function hasCodename(user: AuthUser | null | undefined, codename: string): boolean {
+  if (!user) return false
+  if ((user.role || '').toLowerCase() === 'super_admin') return true
+  if (Array.isArray(user.permissions)) {
+    return user.permissions.includes(codename)
+  }
+  return false
 }
 
 export function getUserPermissions(user: AuthUser | null | undefined): AdminPermissions {
-  if (!user) return {}
-  const perms = user.permissions || {}
-  const role = (user.role || '').toLowerCase()
-  if (Object.keys(perms).length === 0 && (role === 'operator' || role === 'branch_operator')) {
-    return { ...DEFAULT_OPERATOR_PERMISSIONS }
-  }
-  return perms
+  if (!user || Array.isArray(user.permissions)) return {}
+  return user.permissions || {}
 }
 
 export function canGrantPermission(
@@ -96,21 +140,13 @@ export function canGrantPermission(
 }
 
 export function isScopedRole(role: string): boolean {
-  return role === 'branch_admin' || role === 'branch_operator'
+  return (role || '').toLowerCase() !== 'super_admin'
 }
 
 export function getAllowedBranchIds(user: AuthUser | null | undefined): number[] | null {
   if (!user) return []
-  if (user.role === 'super_admin') return null
-
+  if ((user.role || '').toLowerCase() === 'super_admin') return null
   const allowed = user.allowed_branch_ids
-  if (user.role === 'admin' || user.role === 'operator') {
-    // Empty array or null = nationwide
-    if (!allowed || allowed.length === 0) return null
-    return allowed
-  }
-
-  // Scoped roles
   if (allowed && allowed.length > 0) return allowed
   if (user.branch_id) return [user.branch_id]
   return []
@@ -119,7 +155,7 @@ export function getAllowedBranchIds(user: AuthUser | null | undefined): number[]
 export function isBranchAllowed(user: AuthUser | null | undefined, branchId: number | null | undefined): boolean {
   if (!user) return false
   const allowed = getAllowedBranchIds(user)
-  if (allowed === null) return true // Nationwide
+  if (allowed === null) return true
   if (branchId === null || branchId === undefined) return false
   return allowed.includes(Number(branchId))
 }
@@ -130,7 +166,7 @@ export function getEffectiveBranches<T extends { id: number; name: string }>(
 ): T[] {
   if (!user) return []
   const allowed = getAllowedBranchIds(user)
-  if (allowed === null) return allBranches // Nationwide
+  if (allowed === null) return allBranches
   return allBranches.filter((b) => allowed.includes(b.id))
 }
 
@@ -141,70 +177,21 @@ export function can(
   context?: { branch_id?: number }
 ): boolean {
   if (!user || !user.role) return false
-
   const role = user.role.toLowerCase()
-  const act = action.toLowerCase()
-  let res = resource.toLowerCase()
+  if (role === 'super_admin') return true
 
-  if (res === 'dashboard') res = 'operations'
-  if (res === 'categories' || res === 'branches' || res === 'masters') res = 'categories'
-
-  // 1. super_admin: Full access to everything
-  if (role === 'super_admin') {
-    return true
+  if (context?.branch_id !== undefined && !isBranchAllowed(user, context.branch_id)) {
+    return false
   }
 
-  const perms = getUserPermissions(user)
+  const act = action.toLowerCase()
+  let res = resource.toLowerCase()
+  if (res === 'dashboard') res = 'operations'
+  if (res === 'branches' || res === 'masters') res = 'categories'
 
-  // 2. Dynamic permission-based roles: admin, branch_admin, operator, branch_operator
-  if (role === 'admin' || role === 'branch_admin' || role === 'operator' || role === 'branch_operator') {
-    if ((role === 'branch_admin' || role === 'branch_operator') && context?.branch_id !== undefined && !isBranchAllowed(user, context.branch_id)) {
-      return false
-    }
-
-    if (act === 'view') {
-      if (res === 'admins') return !!perms.can_manage_admins
-      if (res === 'drivers') return !!perms.can_view_drivers || !!perms.can_edit_drivers
-      if (res === 'shifts') return !!perms.can_view_shifts || !!perms.can_edit_shifts
-      if (res === 'attendance') return !!perms.can_view_attendance || !!perms.can_edit_attendance
-      if (res === 'operations') {
-        return (
-          !!perms.can_view_shifts ||
-          !!perms.can_edit_shifts ||
-          !!perms.can_view_attendance ||
-          !!perms.can_edit_attendance
-        )
-      }
-      if (res === 'categories') return !!perms.can_view_categories || !!perms.can_edit_categories
-      if (res === 'payroll' || res === 'loans') return !!perms.can_view_attendance || !!perms.can_edit_attendance || !!perms.can_manage_admins
-      if (res === 'audit_logs') return !!perms.can_manage_admins && role === 'admin'
-      return false
-    }
-
-    if (act === 'export') {
-      // EXPORT RULE:
-      // - Export works ONLY if "Data Exporting" is checked.
-      // - A View permission gives view access only. If Data Exporting is not checked, hide/disable Export.
-      // - If Data Exporting is checked but person has no view access to panel, cannot export.
-      if (!perms.can_export) return false
-      if (res === 'attendance') return !!perms.can_view_attendance || !!perms.can_edit_attendance
-      if (res === 'drivers') return !!perms.can_view_drivers || !!perms.can_edit_drivers
-      if (res === 'operations' || res === 'shifts') return !!perms.can_view_shifts || !!perms.can_edit_shifts
-      if (res === 'categories') return !!perms.can_view_categories || !!perms.can_edit_categories
-      if (res === 'admins') return !!perms.can_manage_admins
-      return false
-    }
-
-    if (act === 'create' || act === 'edit' || act === 'update' || act === 'delete' || act === 'deactivate') {
-      if (res === 'admins') return !!perms.can_manage_admins
-      if (res === 'drivers') return !!perms.can_edit_drivers
-      if (res === 'operations' || res === 'shifts') return !!perms.can_edit_shifts
-      if (res === 'attendance') return !!perms.can_edit_attendance
-      if (res === 'categories') return !!perms.can_edit_categories
-      return false
-    }
-
-    return false
+  const codename = RESOURCE_ACTION_TO_CODENAME[`${res}:${act}`]
+  if (codename && Array.isArray(user.permissions)) {
+    return user.permissions.includes(codename)
   }
 
   return false
@@ -223,82 +210,52 @@ export function getAllowedCreationRoles(user: AuthUser | null | undefined): {
       {
         value: 'super_admin',
         label: 'Super Admin (Transfer Ownership)',
-        description: 'Designate a new primary Super Admin (your account will be auto-demoted to Admin).',
-      },
-      {
-        value: 'admin',
-        label: 'Admin',
-        description: 'Full nationwide administrative portal access with configurable permissions.',
-      },
-      {
-        value: 'operator',
-        label: 'Operator',
-        description: 'Nationwide read-only access with driver & shift export capabilities. Operations hidden.',
+        description: 'Designate a new primary Super Admin (your account will be demoted to Branch Admin).',
       },
       {
         value: 'branch_admin',
         label: 'Branch Admin',
-        description: 'Scoped administrative access restricted to specific branch categories / depots.',
-      },
-      {
-        value: 'branch_operator',
-        label: 'Branch Operator',
-        description: 'Read-only access strictly limited to assigned branches. Operations hidden.',
-      },
-    ]
-  }
-
-  if (role === 'admin' && can(user, 'create', 'admins')) {
-    return [
-      {
-        value: 'admin',
-        label: 'Admin',
-        description: 'Administrative portal access with permissions up to your own granted scope.',
+        description: 'Scoped administrative access for assigned branches & categories.',
       },
       {
         value: 'operator',
         label: 'Operator',
-        description: 'Nationwide read-only access with export capabilities.',
+        description: 'Scoped shift & operations management for assigned branches.',
       },
+      {
+        value: 'payroll_manager',
+        label: 'Payroll Manager',
+        description: 'Scoped payroll inputs, processing, verification, and sensitive KYC access.',
+      },
+      {
+        value: 'viewer',
+        label: 'Viewer',
+        description: 'Scoped read-only and export access (sensitive KYC stripped).',
+      },
+    ]
+  }
+
+  if (role === 'branch_admin') {
+    return [
       {
         value: 'branch_admin',
         label: 'Branch Admin',
-        description: 'Scoped administrative access restricted to assigned branch categories.',
-      },
-      {
-        value: 'branch_operator',
-        label: 'Branch Operator',
-        description: 'Read-only access strictly limited to assigned branches.',
-      },
-    ]
-  }
-
-  if (role === 'branch_admin' && can(user, 'create', 'admins')) {
-    return [
-      {
-        value: 'branch_operator',
-        label: 'Branch Operator',
-        description: 'Read-only access strictly within your assigned branch depot scope.',
+        description: 'Scoped administrative access for assigned branches.',
       },
       {
         value: 'operator',
         label: 'Operator',
-        description: 'Operator access within your branch scope.',
-      },
-    ]
-  }
-
-  if ((role === 'operator' || role === 'branch_operator') && can(user, 'create', 'admins')) {
-    return [
-      {
-        value: 'operator',
-        label: 'Operator',
-        description: 'Operator with configurable permissions within your scope.',
+        description: 'Scoped shift & operations management for assigned branches.',
       },
       {
-        value: 'branch_operator',
-        label: 'Branch Operator',
-        description: 'Branch Operator with configurable permissions within your scope.',
+        value: 'payroll_manager',
+        label: 'Payroll Manager',
+        description: 'Scoped payroll access for assigned branches.',
+      },
+      {
+        value: 'viewer',
+        label: 'Viewer',
+        description: 'Scoped read-only access for assigned branches.',
       },
     ]
   }

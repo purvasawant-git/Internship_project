@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { apiClient } from '../api/client'
 import { PAYROLL_BRANCHES } from '../data/payrollData'
 import {
   DASHBOARD_AGE_DATA as ageData,
@@ -19,6 +20,10 @@ export default function AnalyticsDashboardPage() {
   const [showEmptyView, setShowEmptyView] = useState(false)
   const [showLeaveBanner, setShowLeaveBanner] = useState(true)
   const [showHelp, setShowHelp] = useState(false)
+
+  useEffect(() => {
+    apiClient.get('/v1/admin/dashboard/analytics').catch(() => {})
+  }, [selectedBranch, selectedMonth, selectedYear])
 
   return (
     <div className="flex-1 bg-slate-50/70 p-3 sm:p-5 pb-16 font-sans">

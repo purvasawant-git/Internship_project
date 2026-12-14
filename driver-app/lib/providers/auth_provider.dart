@@ -195,6 +195,9 @@ class AuthProvider with ChangeNotifier {
         _isLoggedIn = true;
 
         await _api.saveToken(_token!);
+        if (data['refresh_token'] != null) {
+          await _api.saveRefreshToken(data['refresh_token'].toString());
+        }
         await fetchAppConfig();
 
         // Fetch full profile after login
@@ -425,12 +428,15 @@ class AuthProvider with ChangeNotifier {
   // Logout — AuthWrapper in main.dart watches isLoggedIn and handles navigation
   Future<void> logout() async {
     _stopHeartbeat();
-    // Step 1: Tell the server to invalidate all active sessions
+    // Step 1: Tell the server to blacklist the refresh token
     try {
-      await _api.dio.post('/v1/auth/logout');
+      final refreshToken = await _api.getRefreshToken();
+      await _api.dio.post(
+        '/v1/auth/logout',
+        data: refreshToken != null ? {'refresh_token': refreshToken} : null,
+      );
     } catch (_) {
       // Even if the server call fails (network loss), we still clear locally
-      // The old token will expire naturally after 30 days
     }
 
     // Step 2: Clear local storage & state

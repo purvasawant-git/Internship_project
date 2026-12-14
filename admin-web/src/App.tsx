@@ -84,7 +84,6 @@ export default function App() {
                     <Route element={<ProtectedRoute requiredAction="view" requiredResource="attendance" />}>
                       <Route path="/chauffeur" element={<Navigate to="/attendance" replace />} />
                       <Route path="/attendance" element={<AttendancePage />} />
-                      <Route path="/chauffeur/attendance" element={<AttendancePage />} />
                       <Route path="/chauffeur/attendance/who-is-in" element={<WhoIsInPage />} />
                       <Route path="/chauffeur/attendance/*" element={<ChauffeurAttendanceLeafPage />} />
                       <Route path="/chauffeur/leave" element={<Navigate to="/chauffeur/leave/calendar" replace />} />

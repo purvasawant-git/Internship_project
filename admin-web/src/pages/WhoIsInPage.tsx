@@ -1,4 +1,5 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect } from 'react'
+import { apiClient } from '../api/client'
 import { useToast } from '../components/common/Toast'
 import { PageHelpBanner, ShowHelpButton } from '../components/common/PageHelpBanner'
 
@@ -17,12 +18,11 @@ export interface WhoIsInDriver {
   status: 'Not Yet In' | 'Late In' | 'On-Time' | 'Out of Office'
 }
 
-const DUMMY_ATTENDANCE_DRIVERS: WhoIsInDriver[] = []
-
 export default function WhoIsInPage() {
   const { showToast } = useToast()
 
-  const [selectedDate, setSelectedDate] = useState<string>('2026-11-22')
+  const [drivers, setDrivers] = useState<WhoIsInDriver[]>([])
+  const [selectedDate, setSelectedDate] = useState<string>(() => new Date().toISOString().slice(0, 10))
   const [selectedShift, setSelectedShift] = useState<string>('All Shifts')
   const [searchQuery, setSearchQuery] = useState<string>('')
   const [selectedBranch, setSelectedBranch] = useState<string>('All')
@@ -30,9 +30,38 @@ export default function WhoIsInPage() {
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [showHelp, setShowHelp] = useState(false)
 
+  useEffect(() => {
+    let active = true
+    apiClient
+      .get('/v1/admin/attendance/who-is-in')
+      .then((res) => {
+        if (!active || !Array.isArray(res.data?.items)) return
+        const mapped: WhoIsInDriver[] = res.data.items.map((item: Record<string, unknown>) => {
+          const state = String(item.state || 'Absent')
+          return {
+            id: String(item.driver_id ?? ''),
+            name: String(item.name ?? ''),
+            employeeNo: String(item.driver_id ?? ''),
+            category: String(item.category ?? ''),
+            branch: String(item.branch ?? ''),
+            shift: 'Shift 1',
+            shiftTime: '',
+            punchInTime: item.punch_in_at ? String(item.punch_in_at) : undefined,
+            outOfOfficeType: state === 'On Leave' ? 'On Leave' : undefined,
+            status: state === 'In' || state === 'Out' ? 'On-Time' : state === 'On Leave' ? 'Out of Office' : 'Not Yet In',
+          }
+        })
+        setDrivers(mapped)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [selectedDate])
+
   // Filtered drivers based on search, shift, and branch
   const filteredDrivers = useMemo(() => {
-    return DUMMY_ATTENDANCE_DRIVERS.filter((d) => {
+    return drivers.filter((d) => {
       if (selectedBranch !== 'All' && d.branch !== selectedBranch) return false
       if (selectedShift !== 'All Shifts' && d.shift !== selectedShift) return false
       if (searchQuery.trim()) {
@@ -44,7 +73,7 @@ export default function WhoIsInPage() {
       }
       return true
     })
-  }, [selectedBranch, selectedShift, searchQuery])
+  }, [drivers, selectedBranch, selectedShift, searchQuery])
 
   // Single-pass categorization and out-of-office counts
   const {
