@@ -1,13 +1,15 @@
 r"""
-Cleanly reset the AutoRiders database, keep only the primary Super Admin (reset to ID=1),
-reset AUTO_INCREMENT / sequence counters to 1, and clear all cache memory.
+Cleanly reset the AutoRiders PostgreSQL database, re-seed the 5 RBAC Groups
+and the primary Super Admin (admin@autoriders.in), reset sequences to 1,
+and clear all Redis/cache memory.
 
 Usage:
-  cd backend_django
-  .\.venv\Scripts\python.exe scripts/reset_database_clean_state.py --dry-run
-  .\.venv\Scripts\python.exe scripts/reset_database_clean_state.py --execute
+  cd backend
+  python scripts/reset_database_clean_state.py --dry-run
+  python scripts/reset_database_clean_state.py --execute
 """
 import argparse
+import importlib
 import os
 import sys
 from pathlib import Path
@@ -20,165 +22,94 @@ import django  # noqa: E402
 
 django.setup()
 
+from django.contrib.auth.models import Group, Permission  # noqa: E402
 from django.core.cache import cache  # noqa: E402
 from django.db import connection, transaction  # noqa: E402
-from apps.accounts.models import AdminRole, AdminUser, Branch  # noqa: E402
-from apps.accounts.rbac import ensure_default_roles  # noqa: E402
-from apps.attendance.models import (  # noqa: E402
-    AttendanceConfig,
-    AttendanceFlagResolution,
-    AttendanceMaster,
-    HolidayList,
-)
-from apps.leaves.models import DriverLeave  # noqa: E402
-from apps.audit.models import AuditLog  # noqa: E402
-from apps.categories.models import RideCategory  # noqa: E402
-from apps.drivers.models import Driver  # noqa: E402
-from apps.payroll_inputs.models import (  # noqa: E402
-    Arrear,
-    DriverSalaryComponent,
-    DriverSalaryProfile,
-    FinalSettlement,
-    Loan,
-    LoanInstallment,
-    Reimbursement,
-    SalaryComponent,
-    StopSalary,
-)
-from apps.payroll_processing.models import PayrollLineItem, PayrollRun  # noqa: E402
-from apps.shifts.models import AttendanceAdjustment, ShiftPunch  # noqa: E402
+from apps.accounts.models import AdminProfile, User, UserType  # noqa: E402
 
-TABLES_TO_RESET = [
-    "payroll_loan_installments",
-    "payroll_line_items",
+TABLES_TO_TRUNCATE = [
+    "payroll_stage_log",
+    "payroll_deduction_entries",
+    "payroll_extra_allowances",
+    "payroll_lines",
     "payroll_runs",
-    "payroll_loans",
-    "payroll_driver_components",
-    "payroll_driver_profiles",
-    "payroll_salary_components",
-    "payroll_reimbursements",
+    "loan_repayment_schedule",
+    "driver_loans",
+    "reimbursement_claims",
+    "salary_holds",
     "payroll_arrears",
-    "payroll_stop_salaries",
-    "payroll_final_settlements",
-    "attendance_flag_resolutions",
-    "attendance_adjustments",
+    "final_settlements",
+    "payroll_groups",
+    "allowance_types",
     "attendance_master",
-    "shift_punches",
-    "driver_leave",
     "holiday_list",
-    "attendance_configs",
-    "audit_log",
+    "driver_leave",
+    "shift_punches",
+    "employee_profiles",
     "drivers",
     "ride_categories",
+    "accounts_admincategoryscope",
+    "accounts_adminbranchscope",
+    "accounts_adminprofile",
     "branches",
+    "audit_log",
+    "outbox_events",
+    "token_blacklist_blacklistedtoken",
+    "token_blacklist_outstandingtoken",
+    "accounts_user_groups",
+    "accounts_user_user_permissions",
+    "accounts_user",
 ]
 
 
-def _reset_auto_increment(cursor, table: str, next_id: int = 1) -> None:
-    vendor = connection.vendor
-    if vendor == "mysql":
-        cursor.execute(f"ALTER TABLE `{table}` AUTO_INCREMENT = %s", [next_id])
-    elif vendor == "postgresql":
-        cursor.execute(
-            f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), %s, false)",
-            [next_id],
-        )
-    elif vendor == "sqlite":
-        cursor.execute("DELETE FROM sqlite_sequence WHERE name = %s", [table])
-
-
 def main():
-    parser = argparse.ArgumentParser(description="Reset database, keep Super Admin, reset IDs to 1, and clear cache.")
+    parser = argparse.ArgumentParser(description="Reset AutoRiders PostgreSQL database to clean initial state.")
     group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--dry-run", action="store_true", help="Preview counts without modifying the database.")
-    group.add_argument("--execute", action="store_true", help="Execute the full database and cache reset.")
+    group.add_argument("--dry-run", action="store_true", help="Print actions without modifying the database.")
+    group.add_argument("--execute", action="store_true", help="Execute TRUNCATE RESTART IDENTITY CASCADE and re-seed.")
     args = parser.parse_args()
 
-    super_admin = (
-        AdminUser.objects.filter(role=AdminRole.SUPER_ADMIN, is_active=True)
-        .order_by("id")
-        .first()
-    )
-    if not super_admin:
-        print("[ERROR] No active Super Admin found. Aborting to prevent locking out all admins.")
+    if connection.vendor != "postgresql":
+        print(f"ERROR: Expected PostgreSQL backend, got {connection.vendor}.")
         sys.exit(1)
 
-    print(f"Preserving Super Admin: id={super_admin.id}, email={super_admin.email}")
-    print(f"Drivers to delete: {Driver.objects.count()}")
-    print(f"Other Admins to delete: {AdminUser.objects.exclude(id=super_admin.id).count()}")
-    print(f"Shifts to delete: {ShiftPunch.objects.count()}")
-    print(f"Attendance records to delete: {AttendanceMaster.objects.count()}")
-    print(f"Audit logs to delete: {AuditLog.objects.count()}")
+    quoted_tables = ", ".join(connection.ops.quote_name(t) for t in TABLES_TO_TRUNCATE)
+    sql = f"TRUNCATE TABLE {quoted_tables} RESTART IDENTITY CASCADE;"
 
     if args.dry_run:
-        print("\n[DRY-RUN] No changes were made. Pass --execute to apply.")
+        print("[DRY-RUN] Would execute:")
+        print(sql)
+        print("[DRY-RUN] Would re-seed 5 RBAC Groups and admin@autoriders.in (super_admin), then clear cache.")
         return
 
+    ROLE_MATRIX = importlib.import_module("apps.accounts.migrations.0003_seed_rbac_and_super_admin").ROLE_MATRIX
+
     with transaction.atomic():
-        # 1. Delete Payroll & Loans
-        LoanInstallment.objects.all().delete()
-        PayrollLineItem.objects.all().delete()
-        PayrollRun.objects.all().delete()
-        Loan.objects.all().delete()
-        DriverSalaryComponent.objects.all().delete()
-        DriverSalaryProfile.objects.all().delete()
-        SalaryComponent.objects.all().delete()
-        Reimbursement.objects.all().delete()
-        Arrear.objects.all().delete()
-        StopSalary.objects.all().delete()
-        FinalSettlement.objects.all().delete()
-
-        # 2. Delete Attendance, Shifts & Audit
-        AttendanceFlagResolution.objects.all().delete()
-        AttendanceAdjustment.objects.all().delete()
-        AttendanceMaster.objects.all().delete()
-        ShiftPunch.objects.all().delete()
-        DriverLeave.objects.all().delete()
-        HolidayList.objects.all().delete()
-        AttendanceConfig.objects.all().delete()
-        AuditLog.objects.all().delete()
-
-        # 3. Delete Drivers, Categories & Branches
-        Driver.objects.all().delete()
-        RideCategory.objects.all().delete()
-        Branch.objects.all().delete()
-
-        # 4. Delete all non-Super-Admin users and normalize Super Admin to ID = 1
-        super_admin.allowed_branches.clear()
-        super_admin.allowed_categories.clear()
-        AdminUser.objects.exclude(id=super_admin.id).update(created_by=None)
-        AdminUser.objects.exclude(id=super_admin.id).delete()
-
         with connection.cursor() as cursor:
-            if connection.vendor == "mysql":
-                cursor.execute("SET FOREIGN_KEY_CHECKS = 0")
+            cursor.execute(sql)
 
-            for tbl in TABLES_TO_RESET:
-                _reset_auto_increment(cursor, tbl, 1)
+        perm_map = {p.codename: p for p in Permission.objects.all()}
+        groups = {}
+        for role_name, codenames in ROLE_MATRIX.items():
+            grp, _ = Group.objects.get_or_create(name=role_name)
+            grp.permissions.set([perm_map[c] for c in codenames if c in perm_map])
+            groups[role_name] = grp
 
-            if super_admin.id != 1:
-                cursor.execute("UPDATE admin_users SET id = 1 WHERE id = %s", [super_admin.id])
-            cursor.execute(
-                "UPDATE admin_users SET branch_id = NULL, created_by_id = NULL, token_version = token_version + 1 WHERE id = 1"
-            )
-            _reset_auto_increment(cursor, "admin_users", 2)
+        sa_user = User.objects.create_user(
+            username="admin@autoriders.in",
+            email="admin@autoriders.in",
+            password=os.getenv("INITIAL_SUPER_ADMIN_PASSWORD", "Admin@2026"),
+            user_type=UserType.ADMIN,
+            is_active=True,
+            is_staff=False,
+            is_superuser=False,
+            must_change_password=False,
+        )
+        sa_user.groups.add(groups["super_admin"])
+        AdminProfile.objects.create(user=sa_user, name="Super Admin")
 
-            if connection.vendor == "mysql":
-                cursor.execute("SET FOREIGN_KEY_CHECKS = 1")
-
-        # 5. Re-seed default RBAC roles & permissions
-        ensure_default_roles()
-
-    # 6. Clear cache memory (Django cache + Redis if configured)
     cache.clear()
-    try:
-        from django_redis import get_redis_connection
-
-        get_redis_connection("default").flushdb()
-    except Exception:
-        pass
-
-    print("\n[SUCCESS] Database reset complete. Only Super Admin (ID=1) remains, all IDs start at 1, and cache is cleared.")
+    print("Database reset complete. Seeded 5 RBAC Groups and admin@autoriders.in (ID=1). Cache cleared.")
 
 
 if __name__ == "__main__":

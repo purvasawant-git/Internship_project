@@ -20,8 +20,6 @@ paths:
   /attendance:
     get:
       operationId: attendance_retrieve
-      description: GET /v1/admin/attendance — strictly READ-ONLY (no DB writes inside
-        GET).
       tags:
       - attendance
       responses:
@@ -88,19 +86,6 @@ paths:
         '200':
           description: No response body
   /v1/admin/admins/{admin_id}:
-    get:
-      operationId: v1_admin_admins_retrieve_2
-      parameters:
-      - in: path
-        name: admin_id
-        schema:
-          type: integer
-        required: true
-      tags:
-      - v1
-      responses:
-        '200':
-          description: No response body
     patch:
       operationId: v1_admin_admins_partial_update
       parameters:
@@ -175,8 +160,6 @@ paths:
   /v1/admin/attendance:
     get:
       operationId: v1_admin_attendance_retrieve
-      description: GET /v1/admin/attendance — strictly READ-ONLY (no DB writes inside
-        GET).
       tags:
       - v1
       responses:
@@ -185,13 +168,15 @@ paths:
   /v1/admin/attendance-config:
     get:
       operationId: v1_admin_attendance_config_retrieve
+      description: GET/PUT /v1/admin/attendance-config — backed by MongoDB attendance_configs.
       tags:
       - v1
       responses:
         '200':
           description: No response body
-    post:
-      operationId: v1_admin_attendance_config_create
+    put:
+      operationId: v1_admin_attendance_config_update
+      description: GET/PUT /v1/admin/attendance-config — backed by MongoDB attendance_configs.
       tags:
       - v1
       responses:
@@ -262,7 +247,6 @@ paths:
   /v1/admin/attendance/inspect:
     get:
       operationId: v1_admin_attendance_inspect_retrieve
-      description: GET /v1/admin/attendance/inspect — strictly READ-ONLY dry-run.
       tags:
       - v1
       responses:
@@ -271,8 +255,6 @@ paths:
   /v1/admin/attendance/who-is-in:
     get:
       operationId: v1_admin_attendance_who_is_in_retrieve
-      description: GET /v1/admin/attendance/who-is-in — live Who Is In breakdown for
-        Chauffeur -> Attendance -> Who Is In.
       tags:
       - v1
       responses:
@@ -281,8 +263,8 @@ paths:
   /v1/admin/audit-logs:
     get:
       operationId: v1_admin_audit_logs_retrieve
-      description: GET /v1/admin/audit-logs — SQL-paginated (never loads full table
-        into RAM).
+      description: GET /v1/admin/audit-logs — SQL-paginated security & master audit
+        log.
       tags:
       - v1
       responses:
@@ -306,6 +288,22 @@ paths:
       responses:
         '200':
           description: No response body
+  /v1/admin/auth/logout:
+    post:
+      operationId: v1_admin_auth_logout_create
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/auth/logout-all:
+    post:
+      operationId: v1_admin_auth_logout_all_create
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
   /v1/admin/auth/me:
     get:
       operationId: v1_admin_auth_me_retrieve
@@ -314,6 +312,29 @@ paths:
       responses:
         '200':
           description: No response body
+  /v1/admin/auth/refresh:
+    post:
+      operationId: v1_admin_auth_refresh_create
+      description: |-
+        Takes a refresh type JSON web token and returns an access type JSON web
+        token if the refresh token is valid.
+      tags:
+      - v1
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TokenRefresh'
+        required: true
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenRefresh'
+          description: ''
   /v1/admin/branches:
     get:
       operationId: v1_admin_branches_retrieve
@@ -342,19 +363,6 @@ paths:
       - v1
       responses:
         '200':
-          description: No response body
-    delete:
-      operationId: v1_admin_branches_destroy
-      parameters:
-      - in: path
-        name: branch_id
-        schema:
-          type: integer
-        required: true
-      tags:
-      - v1
-      responses:
-        '204':
           description: No response body
   /v1/admin/categories:
     get:
@@ -385,19 +393,6 @@ paths:
       responses:
         '200':
           description: No response body
-    delete:
-      operationId: v1_admin_categories_destroy
-      parameters:
-      - in: path
-        name: category_id
-        schema:
-          type: integer
-        required: true
-      tags:
-      - v1
-      responses:
-        '204':
-          description: No response body
   /v1/admin/categories/export:
     get:
       operationId: v1_admin_categories_export_retrieve
@@ -419,6 +414,7 @@ paths:
   /v1/admin/dashboard/on-duty:
     get:
       operationId: v1_admin_dashboard_on_duty_retrieve
+      description: GET /v1/admin/dashboard/on-duty — currently open shifts.
       tags:
       - v1
       responses:
@@ -427,6 +423,7 @@ paths:
   /v1/admin/dashboard/summary:
     get:
       operationId: v1_admin_dashboard_summary_retrieve
+      description: GET /v1/admin/dashboard/summary — daily operational counts.
       tags:
       - v1
       responses:
@@ -519,6 +516,8 @@ paths:
   /v1/admin/drivers/export:
     get:
       operationId: v1_admin_drivers_export_retrieve
+      description: GET /v1/admin/drivers/export — strips PAN/Bank/IFSC/PF unless caller
+        has view_sensitive_profile.
       tags:
       - v1
       responses:
@@ -527,7 +526,6 @@ paths:
   /v1/admin/holidays/{holiday_id}:
     delete:
       operationId: v1_admin_holidays_destroy
-      description: DELETE /v1/admin/holidays/<holiday_id> — remove a holiday.
       parameters:
       - in: path
         name: holiday_id
@@ -542,8 +540,6 @@ paths:
   /v1/admin/leaves/calendar:
     get:
       operationId: v1_admin_leaves_calendar_retrieve
-      description: GET /v1/admin/leaves/calendar — monthly driver leaves for Leave
-        Calendar tab.
       tags:
       - v1
       responses:
@@ -552,8 +548,6 @@ paths:
   /v1/admin/leaves/employee/{driver_id}:
     get:
       operationId: v1_admin_leaves_employee_retrieve
-      description: GET /v1/admin/leaves/employee/<driver_id> — leave overview & transactions
-        for Employee Leave tab.
       parameters:
       - in: path
         name: driver_id
@@ -568,8 +562,6 @@ paths:
   /v1/admin/leaves/grant:
     post:
       operationId: v1_admin_leaves_grant_create
-      description: POST /v1/admin/leaves/grant — grant leave across date range for
-        selected drivers.
       tags:
       - v1
       responses:
@@ -585,40 +577,59 @@ paths:
       responses:
         '200':
           description: No response body
-  /v1/admin/payroll/components:
+  /v1/admin/payroll/allowances:
     get:
-      operationId: v1_admin_payroll_components_retrieve
+      operationId: v1_admin_payroll_allowances_retrieve
       tags:
       - v1
       responses:
         '200':
           description: No response body
     post:
-      operationId: v1_admin_payroll_components_create
+      operationId: v1_admin_payroll_allowances_create
       tags:
       - v1
       responses:
         '200':
           description: No response body
-  /v1/admin/payroll/drivers/{driver_id}/salary:
+  /v1/admin/payroll/groups:
     get:
-      operationId: v1_admin_payroll_drivers_salary_retrieve
-      parameters:
-      - in: path
-        name: driver_id
-        schema:
-          type: integer
-        required: true
+      operationId: v1_admin_payroll_groups_retrieve
       tags:
       - v1
       responses:
         '200':
           description: No response body
-    put:
-      operationId: v1_admin_payroll_drivers_salary_update
+    post:
+      operationId: v1_admin_payroll_groups_create
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/payroll/holds:
+    get:
+      operationId: v1_admin_payroll_holds_retrieve
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+    post:
+      operationId: v1_admin_payroll_holds_create
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/payroll/lines/{line_id}/payment:
+    patch:
+      operationId: v1_admin_payroll_lines_payment_partial_update
+      description: PATCH /v1/admin/payroll/lines/<line_id>/payment — allowed by Postgres
+        trigger on published lines.
       parameters:
       - in: path
-        name: driver_id
+        name: line_id
         schema:
           type: integer
         required: true
@@ -685,9 +696,26 @@ paths:
       responses:
         '200':
           description: No response body
+  /v1/admin/payroll/runs/{run_id}/export:
+    get:
+      operationId: v1_admin_payroll_runs_export_retrieve
+      description: GET /v1/admin/payroll/runs/<run_id>/export — strips PAN/Bank/IFSC/PF
+        unless caller has view_sensitive_profile.
+      parameters:
+      - in: path
+        name: run_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
   /v1/admin/payroll/runs/{run_id}/lock:
     post:
       operationId: v1_admin_payroll_runs_lock_create
+      description: POST /v1/admin/payroll/runs/<run_id>/lock — enforces Maker-Checker.
       parameters:
       - in: path
         name: run_id
@@ -702,12 +730,58 @@ paths:
   /v1/admin/payroll/runs/{run_id}/publish:
     post:
       operationId: v1_admin_payroll_runs_publish_create
+      description: POST /v1/admin/payroll/runs/<run_id>/publish — enforces Maker-Checker.
       parameters:
       - in: path
         name: run_id
         schema:
           type: integer
         required: true
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/payroll/runs/{run_id}/verify:
+    post:
+      operationId: v1_admin_payroll_runs_verify_create
+      description: POST /v1/admin/payroll/runs/<run_id>/verify — enforces Maker-Checker.
+      parameters:
+      - in: path
+        name: run_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/payroll/salary-configs:
+    get:
+      operationId: v1_admin_payroll_salary_configs_retrieve
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+    post:
+      operationId: v1_admin_payroll_salary_configs_create
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+  /v1/admin/payroll/tax-rules:
+    get:
+      operationId: v1_admin_payroll_tax_rules_retrieve
+      tags:
+      - v1
+      responses:
+        '200':
+          description: No response body
+    post:
+      operationId: v1_admin_payroll_tax_rules_create
       tags:
       - v1
       responses:
@@ -732,13 +806,8 @@ paths:
   /v1/admin/roles:
     get:
       operationId: v1_admin_roles_retrieve
-      tags:
-      - v1
-      responses:
-        '200':
-          description: No response body
-    post:
-      operationId: v1_admin_roles_create
+      description: Read-only endpoint exposing the 5 code-managed RBAC Groups (PUT/PATCH/DELETE
+        blocked).
       tags:
       - v1
       responses:
@@ -760,19 +829,6 @@ paths:
         '200':
           description: No response body
   /v1/admin/shifts/{shift_id}:
-    get:
-      operationId: v1_admin_shifts_retrieve_2
-      parameters:
-      - in: path
-        name: shift_id
-        schema:
-          type: integer
-        required: true
-      tags:
-      - v1
-      responses:
-        '200':
-          description: No response body
     patch:
       operationId: v1_admin_shifts_partial_update
       parameters:
@@ -785,6 +841,19 @@ paths:
       - v1
       responses:
         '200':
+          description: No response body
+    delete:
+      operationId: v1_admin_shifts_destroy
+      parameters:
+      - in: path
+        name: shift_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - v1
+      responses:
+        '204':
           description: No response body
   /v1/admin/shifts/auto-close-stale:
     post:
@@ -855,8 +924,8 @@ paths:
         '200':
           description: No response body
   /v1/auth/default-category:
-    patch:
-      operationId: v1_auth_default_category_partial_update
+    post:
+      operationId: v1_auth_default_category_create
       tags:
       - v1
       security:
@@ -927,6 +996,29 @@ paths:
       responses:
         '200':
           description: No response body
+  /v1/auth/refresh:
+    post:
+      operationId: v1_auth_refresh_create
+      description: |-
+        Takes a refresh type JSON web token and returns an access type JSON web
+        token if the refresh token is valid.
+      tags:
+      - v1
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TokenRefresh'
+        required: true
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenRefresh'
+          description: ''
   /v1/auth/reset-password:
     post:
       operationId: v1_auth_reset_password_create
@@ -950,8 +1042,6 @@ paths:
   /v1/categories:
     get:
       operationId: v1_categories_retrieve
-      description: GET /v1/categories — preserves driver-app contract (returns active
-        categories).
       tags:
       - v1
       security:
@@ -996,6 +1086,18 @@ paths:
         '200':
           description: No response body
 components:
+  schemas:
+    TokenRefresh:
+      type: object
+      properties:
+        access:
+          type: string
+          readOnly: true
+        refresh:
+          type: string
+      required:
+      - access
+      - refresh
   securitySchemes:
     basicAuth:
       type: http
