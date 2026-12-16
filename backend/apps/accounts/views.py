@@ -200,19 +200,16 @@ class BranchListCreateView(APIView):
     def post(self, request):
         if not has_perm(request.user, "edit_categories"):
             return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
-        name = (request.data.get("name") or "").strip()
+        name = (request.data.get("name") or "").strip().upper()
         state = (request.data.get("state") or "").strip()
         if not name:
             return Response({"detail": "Branch name is required."}, status=status.HTTP_400_BAD_REQUEST)
-        branch, created = Branch.objects.get_or_create(name__iexact=name, defaults={"name": name, "state": state, "is_active": True})
-        if not created:
-            if state and branch.state != state:
-                branch.state = state
-            branch.is_active = True
-            branch.save(update_fields=["state", "is_active"])
+        if Branch.objects.filter(name__iexact=name).exists():
+            return Response({"detail": f"Branch '{name}' already exists."}, status=status.HTTP_400_BAD_REQUEST)
+        branch = Branch.objects.create(name=name, state=state, is_active=True)
         return Response(
             {"id": branch.id, "name": branch.name, "state": branch.state, "is_active": branch.is_active},
-            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+            status=status.HTTP_201_CREATED,
         )
 
 
@@ -226,13 +223,26 @@ class BranchDetailView(APIView):
         branch = Branch.objects.filter(id=branch_id).first()
         if not branch:
             return Response({"detail": "Branch not found."}, status=status.HTTP_404_NOT_FOUND)
-        if "name" in request.data and str(request.data["name"]).strip():
-            branch.name = str(request.data["name"]).strip()
-        if "state" in request.data:
-            branch.state = str(request.data["state"] or "").strip()
-        if "is_active" in request.data:
-            branch.is_active = bool(request.data["is_active"])
-        branch.save()
+        with transaction.atomic():
+            if "name" in request.data and str(request.data["name"]).strip():
+                branch.name = str(request.data["name"]).strip().upper()
+            if "state" in request.data:
+                branch.state = str(request.data["state"] or "").strip()
+            if "is_active" in request.data:
+                new_active = bool(request.data["is_active"])
+                branch.is_active = new_active
+                if not new_active:
+                    from apps.categories.models import RideCategory
+                    from apps.drivers.models import Driver
+                    RideCategory.objects.filter(branch=branch, is_active=True).update(is_active=False)
+                    drv_qs = Driver.objects.select_related("user").filter(branch=branch, is_active=True)
+                    user_ids = list(drv_qs.values_list("user_id", flat=True))
+                    drv_qs.update(is_active=False)
+                    if user_ids:
+                        User.objects.filter(id__in=user_ids).update(is_active=False)
+                        for u in User.objects.filter(id__in=user_ids):
+                            blacklist_user_tokens(u)
+            branch.save()
         return Response({"id": branch.id, "name": branch.name, "state": branch.state, "is_active": branch.is_active})
 
 
@@ -283,6 +293,22 @@ class AdminListCreateView(APIView):
             qs = qs.filter(
                 Q(admin_profile__branch_id__in=allowed) | Q(admin_profile__branch_scopes__branch_id__in=allowed)
             ).distinct()
+        search = (request.query_params.get("search") or "").strip()
+        if search:
+            qs = qs.filter(
+                Q(admin_profile__name__icontains=search) | Q(email__icontains=search) | Q(username__icontains=search)
+            )
+        if request.query_params.get("is_active") is not None:
+            qs = qs.filter(is_active=request.query_params.get("is_active").lower() == "true")
+        branch_id = request.query_params.get("branch_id")
+        if branch_id:
+            try:
+                bid = int(branch_id)
+                qs = qs.filter(
+                    Q(admin_profile__branch_id=bid) | Q(admin_profile__branch_scopes__branch_id=bid)
+                ).distinct()
+            except ValueError:
+                return Response({"detail": "Invalid branch_id."}, status=status.HTTP_400_BAD_REQUEST)
         return Response([_serialize_admin(u) for u in qs])
 
     def post(self, request):
@@ -297,6 +323,9 @@ class AdminListCreateView(APIView):
             validate_email(email)
         except DjangoValidationError:
             return Response({"detail": "Invalid email address."}, status=status.HTTP_400_BAD_REQUEST)
+        allowed_domains = ("@autorider.in", "@autoriders.in", "@rentcarindia.com")
+        if not email.endswith(allowed_domains):
+            return Response({"detail": "Email must belong to @autorider.in, @autoriders.in, or @rentcarindia.com."}, status=status.HTTP_400_BAD_REQUEST)
         if role_name not in ROLE_SLUGS:
             return Response({"detail": f"Invalid role. Must be one of {ROLE_SLUGS}."}, status=status.HTTP_400_BAD_REQUEST)
         if role_name == "super_admin" and not is_super_admin(request.user):
@@ -307,6 +336,8 @@ class AdminListCreateView(APIView):
         branch_id = request.data.get("branch_id")
         allowed_branch_ids = request.data.get("allowed_branch_ids")
         allowed_category_ids = request.data.get("allowed_category_ids")
+        if role_name == "branch_admin" and not branch_id and not (isinstance(allowed_branch_ids, list) and len(allowed_branch_ids) > 0):
+            return Response({"detail": "branch_admin requires a branch_id or allowed_branch_ids."}, status=status.HTTP_400_BAD_REQUEST)
 
         if branch_id and not is_branch_allowed(request.user, int(branch_id)):
             return Response({"detail": "Branch not permitted."}, status=status.HTTP_403_FORBIDDEN)
@@ -315,7 +346,10 @@ class AdminListCreateView(APIView):
                 if not is_branch_allowed(request.user, int(bid)):
                     return Response({"detail": f"Branch {bid} not permitted."}, status=status.HTTP_403_FORBIDDEN)
 
-        raw_pw = (request.data.get("password") or "").strip() or generate_temp_password()
+        raw_pw = (request.data.get("password") or "").strip()
+        if raw_pw and len(raw_pw) < 8:
+            return Response({"detail": "Password must be at least 8 characters."}, status=status.HTTP_400_BAD_REQUEST)
+        raw_pw = raw_pw or generate_temp_password()
         with transaction.atomic():
             user = User.objects.create_user(
                 username=email,
@@ -352,6 +386,27 @@ class AdminListCreateView(APIView):
 class AdminDetailView(APIView):
     authentication_classes = [AdminJWTAuthentication]
     permission_classes = [RBACPermission]
+
+    def get(self, request, admin_id: int):
+        if not has_perm(request.user, "manage_admins"):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        target = User.objects.select_related("admin_profile", "admin_profile__branch").prefetch_related("groups").filter(id=admin_id, user_type=UserType.ADMIN).first()
+        if not target:
+            return Response({"detail": "Admin not found."}, status=status.HTTP_404_NOT_FOUND)
+        data = _serialize_admin(target)
+        logs = AuditLog.objects.filter(Q(admin=target) | Q(target_type="user", target_id=target.id)).order_by("-created_at")[:10]
+        data["recent_logs"] = [
+            {
+                "id": l.id,
+                "action": l.action,
+                "target_type": l.target_type,
+                "target_id": l.target_id,
+                "details": l.details,
+                "created_at": l.created_at.isoformat() if l.created_at else None,
+            }
+            for l in logs
+        ]
+        return Response(data)
 
     def patch(self, request, admin_id: int):
         if not has_perm(request.user, "manage_admins"):

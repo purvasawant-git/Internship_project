@@ -1,13 +1,27 @@
 import csv
+from django.db import transaction
 from django.http import HttpResponse
 from rest_framework import status
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.accounts.authentication import AdminJWTAuthentication
+from apps.accounts.authentication import AdminJWTAuthentication, blacklist_user_tokens
+from apps.accounts.models import User
 from apps.accounts.rbac import RBACPermission, get_allowed_branches, get_allowed_categories, has_perm, is_branch_allowed
 from apps.categories.models import RideCategory, parse_working_hours_to_decimal
+from apps.drivers.models import Driver
+
+
+def _calc_reporting_to(reporting_from: str | None, duty_hours) -> str | None:
+    if not reporting_from or duty_hours is None:
+        return None
+    try:
+        hh, mm = map(int, str(reporting_from).strip().split(":"))
+        total_mins = (hh * 60 + mm + int(round(float(duty_hours) * 60))) % (24 * 60)
+        return f"{total_mins // 60:02d}:{total_mins % 60:02d}"
+    except Exception:
+        return None
 
 
 def _serialize_category(cat: RideCategory) -> dict:
@@ -64,20 +78,39 @@ class AdminCategoryListCreateView(APIView):
         if not name:
             return Response({"detail": "Category name is required."}, status=status.HTTP_400_BAD_REQUEST)
         branch_id = request.data.get("branch_id")
-        if branch_id and not is_branch_allowed(request.user, int(branch_id)):
+        if not branch_id:
+            return Response({"detail": "branch_id is required."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            branch_id_int = int(branch_id)
+        except (TypeError, ValueError):
+            return Response({"detail": "Invalid branch_id."}, status=status.HTTP_400_BAD_REQUEST)
+        if not is_branch_allowed(request.user, branch_id_int):
             return Response({"detail": "Branch not permitted."}, status=status.HTTP_403_FORBIDDEN)
+
+        ctype = (request.data.get("type") or "Corporate").strip()
+        if ctype.upper() == "STR" and not name.upper().startswith("STR-"):
+            name = f"STR- {name}"
 
         wh_display = request.data.get("working_hours_display")
         duty_hours = request.data.get("duty_hours")
-        if duty_hours is None and wh_display:
-            duty_hours = parse_working_hours_to_decimal(wh_display)
+        if wh_display:
+            parsed_wh = parse_working_hours_to_decimal(wh_display)
+            if parsed_wh is None:
+                return Response({"detail": "Invalid working_hours_display format (e.g. '9h 30m' or '9.5')."}, status=status.HTTP_400_BAD_REQUEST)
+            if duty_hours is None:
+                duty_hours = parsed_wh
+
+        rep_from = request.data.get("reporting_from")
+        rep_to = request.data.get("reporting_to")
+        if ctype.upper() == "STR" and rep_from and not rep_to and duty_hours is not None:
+            rep_to = _calc_reporting_to(rep_from, duty_hours)
 
         cat = RideCategory.objects.create(
             name=name,
-            type=(request.data.get("type") or "Corporate").strip(),
-            branch_id=int(branch_id) if branch_id else None,
-            reporting_from=request.data.get("reporting_from"),
-            reporting_to=request.data.get("reporting_to"),
+            type=ctype,
+            branch_id=branch_id_int,
+            reporting_from=rep_from,
+            reporting_to=rep_to,
             working_hours_display=wh_display,
             duty_hours=duty_hours,
             allowances=request.data.get("allowances"),
@@ -99,21 +132,31 @@ class AdminCategoryDetailView(APIView):
         if cat.branch_id and not is_branch_allowed(request.user, cat.branch_id):
             return Response({"detail": "Branch not permitted."}, status=status.HTTP_403_FORBIDDEN)
 
-        for f in ("name", "type", "reporting_from", "reporting_to", "working_hours_display", "allowances"):
-            if f in request.data:
-                setattr(cat, f, request.data[f])
-        if "branch_id" in request.data:
-            bid = request.data["branch_id"]
-            if bid and not is_branch_allowed(request.user, int(bid)):
-                return Response({"detail": "Branch not permitted."}, status=status.HTTP_403_FORBIDDEN)
-            cat.branch_id = int(bid) if bid else None
-        if "duty_hours" in request.data:
-            cat.duty_hours = request.data["duty_hours"]
-        elif "working_hours_display" in request.data:
-            cat.duty_hours = parse_working_hours_to_decimal(cat.working_hours_display)
-        if "is_active" in request.data:
-            cat.is_active = bool(request.data["is_active"])
-        cat.save()
+        with transaction.atomic():
+            for f in ("name", "type", "reporting_from", "reporting_to", "working_hours_display", "allowances"):
+                if f in request.data:
+                    setattr(cat, f, request.data[f])
+            if "branch_id" in request.data:
+                bid = request.data["branch_id"]
+                if bid and not is_branch_allowed(request.user, int(bid)):
+                    return Response({"detail": "Branch not permitted."}, status=status.HTTP_403_FORBIDDEN)
+                cat.branch_id = int(bid) if bid else None
+            if "duty_hours" in request.data:
+                cat.duty_hours = request.data["duty_hours"]
+            elif "working_hours_display" in request.data:
+                cat.duty_hours = parse_working_hours_to_decimal(cat.working_hours_display)
+            if "is_active" in request.data:
+                new_active = bool(request.data["is_active"])
+                cat.is_active = new_active
+                if not new_active:
+                    drv_qs = Driver.objects.select_related("user").filter(ride_category=cat, is_active=True)
+                    user_ids = list(drv_qs.values_list("user_id", flat=True))
+                    drv_qs.update(is_active=False)
+                    if user_ids:
+                        User.objects.filter(id__in=user_ids).update(is_active=False)
+                        for u in User.objects.filter(id__in=user_ids):
+                            blacklist_user_tokens(u)
+            cat.save()
         return Response(_serialize_category(cat))
 
 

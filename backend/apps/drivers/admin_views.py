@@ -1,3 +1,4 @@
+import re
 from datetime import date
 from django.db import transaction
 from django.db.models import Q
@@ -10,8 +11,10 @@ from apps.accounts.models import User, UserType
 from apps.accounts.rbac import RBACPermission, get_allowed_branches, get_allowed_categories, has_perm, is_branch_allowed
 from apps.accounts.security import generate_temp_password
 from apps.audit.models import AuditLog
+from apps.categories.models import RideCategory
 from apps.core.crypto import decrypt_sensitive_field, encrypt_sensitive_field
 from apps.drivers.models import Driver, EmployeeProfile, EmploymentType
+from apps.shifts.models import ShiftPunch
 
 
 def _parse_iso_date(val) -> tuple[date | None, str | None]:
@@ -21,6 +24,21 @@ def _parse_iso_date(val) -> tuple[date | None, str | None]:
         return date.fromisoformat(str(val).strip()[:10]), None
     except ValueError:
         return None, f"Invalid date format '{val}'. Expected YYYY-MM-DD."
+
+
+def _validate_category_branch(branch_id: int | None, ride_category_id) -> Response | None:
+    if not ride_category_id:
+        return None
+    try:
+        cat_id = int(ride_category_id)
+    except (TypeError, ValueError):
+        return Response({"ride_category_id": ["Invalid ride_category_id."]}, status=status.HTTP_400_BAD_REQUEST)
+    cat = RideCategory.objects.filter(id=cat_id).first()
+    if not cat:
+        return Response({"ride_category_id": ["Ride category not found."]}, status=status.HTTP_400_BAD_REQUEST)
+    if cat.branch_id is not None and branch_id is not None and cat.branch_id != int(branch_id):
+        return Response({"ride_category_id": ["Category does not belong to the selected branch."]}, status=status.HTTP_400_BAD_REQUEST)
+    return None
 
 
 def _safe_decrypt(val: str | None) -> str | None:
@@ -125,8 +143,29 @@ class AdminDriverListCreateView(APIView):
             qs = qs.filter(branch_id=branch_id)
         if request.query_params.get("is_active") is not None:
             qs = qs.filter(is_active=request.query_params.get("is_active").lower() == "true")
+
+        try:
+            page = max(1, int(request.query_params.get("page", 1)))
+        except (TypeError, ValueError):
+            page = 1
+        try:
+            page_size = min(500, max(1, int(request.query_params.get("page_size", 25))))
+        except (TypeError, ValueError):
+            page_size = 25
+
+        total = qs.count()
+        total_pages = max(1, (total + page_size - 1) // page_size)
+        offset = (page - 1) * page_size
+        items_qs = qs[offset : offset + page_size]
+
         include_sensitive = has_perm(request.user, "view_sensitive_profile")
-        return Response([serialize_driver(d, include_sensitive=include_sensitive) for d in qs])
+        return Response({
+            "items": [serialize_driver(d, include_sensitive=include_sensitive) for d in items_qs],
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "total_pages": total_pages,
+        })
 
     def post(self, request):
         if not has_perm(request.user, "edit_drivers"):
@@ -135,32 +174,49 @@ class AdminDriverListCreateView(APIView):
         mobile = (request.data.get("mobile") or "").strip()
         if not name or not mobile:
             return Response({"detail": "name and mobile are required."}, status=status.HTTP_400_BAD_REQUEST)
+        if not re.match(r"^[6-9]\d{9}$", mobile):
+            return Response(
+                {"detail": "Mobile number must be a valid 10-digit number starting with 6-9."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         branch_id = request.data.get("branch_id")
-        if branch_id and not is_branch_allowed(request.user, int(branch_id)):
+        if not branch_id:
+            return Response({"detail": "branch_id is required."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            branch_id_int = int(branch_id)
+        except (TypeError, ValueError):
+            return Response({"detail": "Invalid branch_id."}, status=status.HTTP_400_BAD_REQUEST)
+        if not is_branch_allowed(request.user, branch_id_int):
             return Response({"detail": "Branch not permitted."}, status=status.HTTP_403_FORBIDDEN)
         if Driver.objects.filter(mobile=mobile).exists() or User.objects.filter(username=mobile).exists():
-            return Response({"detail": "Driver with this mobile already exists."}, status=status.HTTP_409_CONFLICT)
+            return Response({"detail": "Driver with this mobile already exists."}, status=status.HTTP_400_BAD_REQUEST)
 
-        raw_pw = (request.data.get("password") or "").strip() or generate_temp_password()
+        cat_err = _validate_category_branch(branch_id_int, request.data.get("ride_category_id"))
+        if cat_err is not None:
+            return cat_err
+
+        is_active = bool(request.data.get("is_active", True))
+        raw_pw = (request.data.get("password") or "").strip() or "driver@autoriders"
         with transaction.atomic():
             user = User.objects.create_user(
                 username=mobile,
                 mobile=mobile,
                 password=raw_pw,
                 user_type=UserType.DRIVER,
-                is_active=True,
+                is_active=is_active,
                 must_change_password=True,
             )
             driver = Driver.objects.create(
                 user=user,
                 name=name,
                 mobile=mobile,
-                branch_id=int(branch_id) if branch_id else None,
+                branch_id=branch_id_int,
                 ride_category_id=request.data.get("ride_category_id"),
                 source_company=request.data.get("source_company"),
                 employment_type=request.data.get("employment_type") or EmploymentType.REGULAR,
                 custom_reporting_from=request.data.get("custom_reporting_from"),
                 custom_reporting_to=request.data.get("custom_reporting_to"),
+                is_active=is_active,
             )
             if has_perm(request.user, "view_sensitive_profile"):
                 err = _upsert_sensitive_profile(driver, request.data)
@@ -179,7 +235,21 @@ class AdminDriverDetailView(APIView):
         driver = Driver.objects.select_related("user", "branch", "ride_category", "sensitive_profile").filter(id=driver_id).first()
         if not driver or not is_branch_allowed(request.user, driver.branch_id):
             return Response({"detail": "Driver not found."}, status=status.HTTP_404_NOT_FOUND)
-        return Response(serialize_driver(driver, include_sensitive=has_perm(request.user, "view_sensitive_profile")))
+        data = serialize_driver(driver, include_sensitive=has_perm(request.user, "view_sensitive_profile"))
+        shifts = ShiftPunch.objects.filter(driver=driver).order_by("-business_date", "-shift_no")[:10]
+        data["recent_shifts"] = [
+            {
+                "id": s.id,
+                "business_date": s.business_date.isoformat(),
+                "shift_no": s.shift_no,
+                "punch_in_at": s.punch_in_at.isoformat() if s.punch_in_at else None,
+                "punch_out_at": s.punch_out_at.isoformat() if s.punch_out_at else None,
+                "status": s.status,
+                "category": s.category,
+            }
+            for s in shifts
+        ]
+        return Response(data)
 
     def patch(self, request, driver_id: int):
         if not has_perm(request.user, "edit_drivers"):
@@ -189,16 +259,37 @@ class AdminDriverDetailView(APIView):
             return Response({"detail": "Driver not found."}, status=status.HTTP_404_NOT_FOUND)
 
         with transaction.atomic():
+            if "mobile" in request.data:
+                new_mobile = (request.data.get("mobile") or "").strip()
+                if not re.match(r"^[6-9]\d{9}$", new_mobile):
+                    return Response(
+                        {"detail": "Mobile number must be a valid 10-digit number starting with 6-9."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                if new_mobile != driver.mobile:
+                    if Driver.objects.filter(mobile=new_mobile).exclude(id=driver.id).exists() or User.objects.filter(username=new_mobile).exclude(id=driver.user_id).exists():
+                        return Response({"detail": "Driver with this mobile already exists."}, status=status.HTTP_400_BAD_REQUEST)
+                    driver.mobile = new_mobile
+                    if driver.user_id:
+                        driver.user.username = new_mobile
+                        driver.user.mobile = new_mobile
+                        driver.user.save(update_fields=["username", "mobile"])
             for f in ("name", "source_company", "employment_type", "custom_reporting_from", "custom_reporting_to"):
                 if f in request.data:
                     setattr(driver, f, request.data[f])
+            target_branch_id = driver.branch_id
             if "branch_id" in request.data:
                 bid = request.data["branch_id"]
                 if bid and not is_branch_allowed(request.user, int(bid)):
                     return Response({"detail": "Branch not permitted."}, status=status.HTTP_403_FORBIDDEN)
-                driver.branch_id = int(bid) if bid else None
+                target_branch_id = int(bid) if bid else None
+            target_cat_id = request.data["ride_category_id"] if "ride_category_id" in request.data else driver.ride_category_id
+            cat_err = _validate_category_branch(target_branch_id, target_cat_id)
+            if cat_err is not None:
+                return cat_err
+            driver.branch_id = target_branch_id
             if "ride_category_id" in request.data:
-                driver.ride_category_id = request.data["ride_category_id"]
+                driver.ride_category_id = target_cat_id
             driver.save()
 
             if has_perm(request.user, "view_sensitive_profile"):
@@ -206,6 +297,9 @@ class AdminDriverDetailView(APIView):
                 if err:
                     return Response({"detail": err}, status=status.HTTP_400_BAD_REQUEST)
         return Response(serialize_driver(driver, include_sensitive=has_perm(request.user, "view_sensitive_profile")))
+
+    def put(self, request, driver_id: int):
+        return self.patch(request, driver_id)
 
 
 class AdminDriverStatusActionView(APIView):
@@ -240,7 +334,7 @@ class AdminDriverStatusActionView(APIView):
                 AuditLog.objects.create(admin=request.user, action="driver_reactivated", target_type="driver", target_id=driver.id)
             return Response({"detail": "Driver activated."})
 
-        temp_pw = generate_temp_password()
+        temp_pw = (request.data.get("password") or "").strip() or "driver@autoriders"
         driver.user.set_password(temp_pw)
         driver.user.must_change_password = True
         driver.user.save(update_fields=["password", "must_change_password"])

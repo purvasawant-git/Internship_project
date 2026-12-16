@@ -1,4 +1,5 @@
 import csv
+from django.db.models import Q
 from django.http import HttpResponse
 from rest_framework import status
 from rest_framework.response import Response
@@ -26,6 +27,15 @@ class AdminDriverExportView(APIView):
         allowed_cats = get_allowed_categories(request.user)
         if allowed_cats is not None:
             qs = qs.filter(ride_category_id__in=allowed_cats)
+
+        search = (request.query_params.get("search") or "").strip()
+        if search:
+            qs = qs.filter(Q(name__icontains=search) | Q(mobile__icontains=search))
+        branch_id = request.query_params.get("branch_id")
+        if branch_id:
+            qs = qs.filter(branch_id=branch_id)
+        if request.query_params.get("is_active") is not None:
+            qs = qs.filter(is_active=request.query_params.get("is_active").lower() == "true")
 
         include_sensitive = has_perm(request.user, "view_sensitive_profile")
         resp = HttpResponse(content_type="text/csv")

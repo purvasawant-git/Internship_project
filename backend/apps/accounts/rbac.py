@@ -90,13 +90,14 @@ def get_allowed_branches(user) -> list[int] | None:
 
 
 def get_allowed_categories(user) -> list[int] | None:
-    """Returns None for unrestricted super_admin, or list of allowed category IDs ([] = no access)."""
+    """Returns None for unrestricted super_admin or when no category scope rows exist (all within allowed branches)."""
     if is_super_admin(user):
         return None
     profile = getattr(user, "admin_profile", None)
     if not profile:
-        return []
-    return list(AdminCategoryScope.objects.filter(admin_profile=profile).values_list("ride_category_id", flat=True))
+        return None
+    ids = list(AdminCategoryScope.objects.filter(admin_profile=profile).values_list("ride_category_id", flat=True))
+    return ids if ids else None
 
 
 def is_branch_allowed(user, branch_id: int | None) -> bool:
