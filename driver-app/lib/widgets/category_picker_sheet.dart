@@ -40,6 +40,7 @@ class _CategoryPickerSheetState extends State<CategoryPickerSheet> {
   final TextEditingController _searchController = TextEditingController();
   final ApiService _api = ApiService();
 
+  static final Map<int?, List<String>> _cachedCategories = {};
   static const List<String> defaultFallbackCategories = [
     'Corporate',
   ];
@@ -52,6 +53,11 @@ class _CategoryPickerSheetState extends State<CategoryPickerSheet> {
   @override
   void initState() {
     super.initState();
+    final cached = _cachedCategories[widget.branchId];
+    if (cached != null && cached.isNotEmpty) {
+      _allCategories = List.from(cached);
+      _filteredCategories = List.from(cached);
+    }
     _fetchCategories();
   }
 
@@ -82,6 +88,7 @@ class _CategoryPickerSheetState extends State<CategoryPickerSheet> {
             .where((name) => name.isNotEmpty)
             .toList();
         if (names.isNotEmpty) {
+          _cachedCategories[widget.branchId] = names;
           _allCategories = names;
           _onSearchChanged(_searchController.text);
         }

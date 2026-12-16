@@ -38,8 +38,48 @@ class AuthProvider with ChangeNotifier {
   int get heartbeatSeconds => _heartbeatSeconds;
   int get syncSeconds => _syncSeconds;
 
-  // Key for local persistence of setup per driver login id
-  String _setupKey(String loginId) => 'profile_setup_done_${loginId.trim().toLowerCase()}';
+  // Key for local persistence of setup per driver login id / mobile
+  String _setupKey(String id) => 'profile_setup_done_${id.trim().toLowerCase()}';
+
+  bool _hasCompletedServerProfile(Map<String, dynamic>? prof) {
+    if (prof == null) return false;
+    final dl = prof['dl_number']?.toString().trim() ?? '';
+    final dob = prof['dob']?.toString().trim() ?? '';
+    return dl.isNotEmpty || dob.isNotEmpty;
+  }
+
+  /// Normalizes DD/MM/YYYY -> YYYY-MM-DD for backend ISO date parsing.
+  String _toIsoDate(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    final slashParts = trimmed.split('/');
+    if (slashParts.length == 3) {
+      final d = slashParts[0].padLeft(2, '0');
+      final m = slashParts[1].padLeft(2, '0');
+      final y = slashParts[2];
+      return '$y-$m-$d';
+    }
+    return trimmed;
+  }
+
+  Future<bool> _isSetupDoneLocally() async {
+    final keys = <String>{
+      if (_loginId.trim().isNotEmpty) _setupKey(_loginId),
+      if (_mobile.trim().isNotEmpty) _setupKey(_mobile),
+    };
+    if (keys.isEmpty) return false;
+    final values = await Future.wait(keys.map((k) => _api.storage.read(key: k)));
+    return values.any((v) => v == 'true');
+  }
+
+  Future<void> _markSetupDoneLocally() async {
+    final keys = <String>{
+      if (_loginId.trim().isNotEmpty) _setupKey(_loginId),
+      if (_mobile.trim().isNotEmpty) _setupKey(_mobile),
+    };
+    if (keys.isEmpty) return;
+    await Future.wait(keys.map((k) => _api.storage.write(key: k, value: 'true')));
+  }
 
   AuthProvider() {
     ApiService.onUnauthorized = handleUnauthorized;
@@ -133,27 +173,44 @@ class AuthProvider with ChangeNotifier {
     notifyListeners();
 
     try {
-      await fetchAppConfig();
-      final token = await _api.getToken();
+      // Read cached config + token in parallel; refresh remote config in background
+      final results = await Future.wait([
+        _api.storage.read(key: 'app_heartbeat_seconds'),
+        _api.storage.read(key: 'app_sync_seconds'),
+        _api.getToken(),
+      ]);
+      final cachedHb = results[0];
+      final cachedSync = results[1];
+      final token = results[2];
+
+      if (cachedHb != null && int.tryParse(cachedHb) != null) {
+        _heartbeatSeconds = int.parse(cachedHb);
+      }
+      if (cachedSync != null && int.tryParse(cachedSync) != null) {
+        _syncSeconds = int.parse(cachedSync);
+      }
+      unawaited(fetchAppConfig());
+
       if (token != null && token.isNotEmpty) {
         _token = token;
         final res = await _api.dio.get('/v1/auth/me');
         if (res.statusCode == 200) {
           _profile = res.data;
           if (_profile?['branch_id'] != null) {
-            await _api.storage.write(key: 'driver_branch_id', value: _profile!['branch_id'].toString());
+            unawaited(_api.storage.write(key: 'driver_branch_id', value: _profile!['branch_id'].toString()));
           }
           _driverName = _profile?['name'] ?? '';
-          _loginId = _profile?['login_id'] ?? '';
+          _loginId = (_profile?['login_id'] ?? _profile?['mobile'] ?? '').toString();
+          _mobile = (_profile?['mobile'] ?? _loginId).toString().trim();
           _mustChangePassword = _profile?['must_change_password'] ?? false;
           _isLoggedIn = true;
 
           // Check if driver has completed one-time profile setup
-          final done = await _api.storage.read(key: _setupKey(_loginId));
-          final hasServerProfile = (_profile?['dl_number'] != null && _profile!['dl_number'].toString().trim().isNotEmpty);
-          _isProfileSetupCompleted = (done == 'true') || hasServerProfile;
-          if (_isProfileSetupCompleted) {
-            await _api.storage.write(key: _setupKey(_loginId), value: 'true');
+          final doneLocally = await _isSetupDoneLocally();
+          final hasServerProfile = _hasCompletedServerProfile(_profile);
+          _isProfileSetupCompleted = doneLocally || hasServerProfile;
+          if (_isProfileSetupCompleted && !doneLocally) {
+            unawaited(_markSetupDoneLocally());
           }
           _startHeartbeat();
         } else {
@@ -194,11 +251,12 @@ class AuthProvider with ChangeNotifier {
         _mobile = (data['mobile'] ?? data['login_id'] ?? loginId.trim()).toString().trim();
         _isLoggedIn = true;
 
-        await _api.saveToken(_token!);
-        if (data['refresh_token'] != null) {
-          await _api.saveRefreshToken(data['refresh_token'].toString());
-        }
-        await fetchAppConfig();
+        await Future.wait([
+          _api.saveToken(_token!),
+          if (data['refresh_token'] != null)
+            _api.saveRefreshToken(data['refresh_token'].toString()),
+        ]);
+        unawaited(fetchAppConfig());
 
         // Fetch full profile after login
         try {
@@ -206,7 +264,7 @@ class AuthProvider with ChangeNotifier {
           if (profRes.statusCode == 200) {
             _profile = profRes.data;
             if (_profile?['branch_id'] != null) {
-              await _api.storage.write(key: 'driver_branch_id', value: _profile!['branch_id'].toString());
+              unawaited(_api.storage.write(key: 'driver_branch_id', value: _profile!['branch_id'].toString()));
             }
             if (_profile?['login_id'] != null) {
               _loginId = _profile!['login_id'];
@@ -219,12 +277,12 @@ class AuthProvider with ChangeNotifier {
           // Profile fetch failure is non-fatal — login still succeeded
         }
 
-        // Check if driver has already done profile setup
-        final done = await _api.storage.read(key: _setupKey(_loginId));
-        final hasServerProfile = (_profile?['dl_number'] != null && _profile!['dl_number'].toString().trim().isNotEmpty);
-        _isProfileSetupCompleted = (done == 'true') || hasServerProfile;
-        if (_isProfileSetupCompleted) {
-          await _api.storage.write(key: _setupKey(_loginId), value: 'true');
+        // Check if driver has already done profile setup (only ask on 1st login)
+        final doneLocally = await _isSetupDoneLocally();
+        final hasServerProfile = _hasCompletedServerProfile(_profile);
+        _isProfileSetupCompleted = doneLocally || hasServerProfile;
+        if (_isProfileSetupCompleted && !doneLocally) {
+          unawaited(_markSetupDoneLocally());
         }
 
         _startHeartbeat();
@@ -284,7 +342,7 @@ class AuthProvider with ChangeNotifier {
     try {
       final response = await _api.dio.post(
         '/v1/auth/verify-password',
-        data: {'current_password': currentPassword.trim()},
+        data: {'password': currentPassword.trim()},
       );
 
       if (response.statusCode == 200) {
@@ -318,7 +376,7 @@ class AuthProvider with ChangeNotifier {
       if (response.statusCode == 200) {
         _mustChangePassword = false;
         _isProfileSetupCompleted = true;
-        await _api.storage.write(key: _setupKey(_loginId), value: 'true');
+        await _markSetupDoneLocally();
         _isLoading = false;
         notifyListeners();
         return true;
@@ -345,18 +403,20 @@ class AuthProvider with ChangeNotifier {
     bool notify = false,
   }) async {
     // 1. Mark as completed in secure storage so it never asks again
-    await _api.storage.write(key: _setupKey(_loginId), value: 'true');
+    await _markSetupDoneLocally();
 
-    // 2. Sync to backend database
+    // 2. Sync to backend database (convert DD/MM/YYYY -> YYYY-MM-DD for ISO date fields)
+    final isoDob = _toIsoDate(dob);
+    final isoExpiry = _toIsoDate(dlExpiry);
     try {
       await _api.dio.post(
         '/v1/auth/profile-setup',
         data: {
           'name': fullName.trim(),
           'mobile': mobile.trim(),
-          'dob': dob.trim(),
+          'dob': isoDob,
           'dl_number': dlNumber.trim(),
-          'dl_expiry': dlExpiry.trim(),
+          'dl_expiry': isoExpiry,
           'default_category': defaultCategory.trim(),
         },
       );

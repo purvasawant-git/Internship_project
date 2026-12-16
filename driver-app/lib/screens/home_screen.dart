@@ -40,7 +40,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final syncSec = context.read<AuthProvider>().syncSeconds;
     _syncTimer = Timer.periodic(Duration(seconds: syncSec), (_) {
       if (mounted) {
-        context.read<AttendanceProvider>().fetchTodayAttendance();
+        context.read<AttendanceProvider>().fetchTodayAttendance(silent: true);
       }
     });
   }

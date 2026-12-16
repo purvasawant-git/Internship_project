@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:dio/dio.dart';
 import '../services/api_service.dart';
@@ -61,11 +63,27 @@ class AttendanceProvider with ChangeNotifier {
     notifyListeners();
   }
 
+  static final Random _rng = Random.secure();
+
+  String _newUuidV4() {
+    final b = List<int>.generate(16, (_) => _rng.nextInt(256));
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    String hex(int v) => v.toRadixString(16).padLeft(2, '0');
+    return '${hex(b[0])}${hex(b[1])}${hex(b[2])}${hex(b[3])}-'
+        '${hex(b[4])}${hex(b[5])}-'
+        '${hex(b[6])}${hex(b[7])}-'
+        '${hex(b[8])}${hex(b[9])}-'
+        '${hex(b[10])}${hex(b[11])}${hex(b[12])}${hex(b[13])}${hex(b[14])}${hex(b[15])}';
+  }
+
   // Fetch today's shift status
-  Future<void> fetchTodayAttendance() async {
-    _isLoading = true;
-    _errorMessage = null;
-    notifyListeners();
+  Future<void> fetchTodayAttendance({bool silent = false}) async {
+    if (!silent) {
+      _isLoading = true;
+      _errorMessage = null;
+      notifyListeners();
+    }
 
     try {
       final res = await _api.dio.get('/v1/attendance/today');
@@ -88,20 +106,29 @@ class AttendanceProvider with ChangeNotifier {
           _dismissedAutoCloseNotice = false;
         }
         _explicitClosedNotice = res.data['explicit_closed_notice']?.toString();
+        if (silent) {
+          notifyListeners();
+        }
       }
     } on DioException catch (e) {
-      _errorMessage = ApiService.friendlyError(e);
-      // Do NOT fake canPunchIn — show the real error state
-      _canPunchIn = false;
-      _canCancel = false;
-      _cancelSecondsRemaining = 0;
+      if (!silent) {
+        _errorMessage = ApiService.friendlyError(e);
+        // Do NOT fake canPunchIn — show the real error state
+        _canPunchIn = false;
+        _canCancel = false;
+        _cancelSecondsRemaining = 0;
+      }
     } catch (_) {
-      _errorMessage = 'Failed to load shift status.';
-      _canCancel = false;
-      _cancelSecondsRemaining = 0;
+      if (!silent) {
+        _errorMessage = 'Failed to load shift status.';
+        _canCancel = false;
+        _cancelSecondsRemaining = 0;
+      }
     } finally {
-      _isLoading = false;
-      notifyListeners();
+      if (!silent) {
+        _isLoading = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -116,7 +143,8 @@ class AttendanceProvider with ChangeNotifier {
       final LocationResult loc = await LocationService.getCurrentLocation();
 
       final categoryToSend = category ?? _tempCategory;
-      final payload = {
+      final payload = <String, dynamic>{
+        'client_request_id': _newUuidV4(),
         'latitude': loc.latitude,
         'longitude': loc.longitude,
         'accuracy_m': loc.accuracy,
@@ -133,7 +161,18 @@ class AttendanceProvider with ChangeNotifier {
       );
 
       if (res.statusCode == 200) {
-        await fetchTodayAttendance();
+        final shift = res.data?['shift'];
+        if (shift is Map<String, dynamic>) {
+          _currentOpenShift = shift;
+          _hasOpenShift = true;
+          _canPunchIn = false;
+          _canCancel = true;
+          _cancelSecondsRemaining = 190;
+          _todayShifts = [shift];
+          unawaited(fetchTodayAttendance(silent: true));
+        } else {
+          await fetchTodayAttendance();
+        }
         _isPunching = false;
         notifyListeners();
         return true;
@@ -168,6 +207,7 @@ class AttendanceProvider with ChangeNotifier {
       final res = await _api.dio.post(
         '/v1/attendance/punch-out',
         data: {
+          'client_request_id': _newUuidV4(),
           'latitude': loc.latitude,
           'longitude': loc.longitude,
           'accuracy_m': loc.accuracy,
@@ -178,7 +218,18 @@ class AttendanceProvider with ChangeNotifier {
       if (res.statusCode == 200) {
         // Reset temporary category to default on punch-out completion
         _tempCategory = null;
-        await fetchTodayAttendance();
+        final shift = res.data?['shift'];
+        if (shift is Map<String, dynamic>) {
+          _currentOpenShift = null;
+          _hasOpenShift = false;
+          _canPunchIn = false;
+          _canCancel = false;
+          _cancelSecondsRemaining = 0;
+          _todayShifts = [shift];
+          unawaited(fetchTodayAttendance(silent: true));
+        } else {
+          await fetchTodayAttendance();
+        }
         _isPunching = false;
         notifyListeners();
         return true;

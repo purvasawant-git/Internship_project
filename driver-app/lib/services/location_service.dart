@@ -43,47 +43,48 @@ class LocationService {
 
     Position? position;
 
-    // 3. Try high accuracy (GPS) first.
-    // High accuracy is essential on Android emulators (which mock GPS satellites, not cell towers)
-    // and gives precise location on real phones.
+    // 3. Fast path: return fresh cached position immediately (< 50ms) if <= 60s old and accurate.
+    try {
+      final lastKnown = await Geolocator.getLastKnownPosition();
+      if (lastKnown != null) {
+        final age = DateTime.now().difference(lastKnown.timestamp);
+        if (age.inSeconds <= 60 && lastKnown.accuracy <= 100) {
+          return LocationResult(
+            latitude: lastKnown.latitude,
+            longitude: lastKnown.longitude,
+            accuracy: lastKnown.accuracy,
+            isMocked: lastKnown.isMocked,
+          );
+        }
+        position = lastKnown;
+      }
+    } catch (_) {}
+
+    // 4. Try high accuracy (GPS) with tight timeout.
     try {
       position = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
           accuracy: LocationAccuracy.high,
-          timeLimit: Duration(seconds: 7),
+          timeLimit: Duration(seconds: 5),
         ),
       );
     } catch (e) {
       debugPrint('[LocationService] High accuracy position failed: $e');
-      // Fallback: Check if there is a cached last known position
-      try {
-        position = await Geolocator.getLastKnownPosition();
-      } catch (_) {}
     }
 
-    // 4. Fallback: If high accuracy timed out (e.g. user only granted Approximate location or indoors),
+    // 5. Fallback: If high accuracy timed out (e.g. Approximate location or indoors),
     // try low/coarse accuracy.
     if (position == null) {
       try {
         position = await Geolocator.getCurrentPosition(
           locationSettings: const LocationSettings(
             accuracy: LocationAccuracy.low,
-            timeLimit: Duration(seconds: 4),
+            timeLimit: Duration(seconds: 3),
           ),
         );
       } catch (e) {
         debugPrint('[LocationService] Low accuracy position failed: $e');
-        try {
-          position = await Geolocator.getLastKnownPosition();
-        } catch (_) {}
       }
-    }
-
-    // 5. Final fallback to cached last known position
-    if (position == null) {
-      try {
-        position = await Geolocator.getLastKnownPosition();
-      } catch (_) {}
     }
 
     if (position == null) {

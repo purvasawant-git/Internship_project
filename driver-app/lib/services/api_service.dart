@@ -10,8 +10,14 @@ class ApiService {
   static VoidCallback? onUnauthorized;
 
   late final Dio dio;
+  late final Dio _refreshDio;
   // flutter_secure_storage v10+ uses AES-GCM cipher by default on Android.
   final FlutterSecureStorage storage = const FlutterSecureStorage();
+
+  // In-memory token cache to avoid repeated Keystore AES-GCM reads on every request.
+  String? _cachedToken;
+  String? _cachedRefreshToken;
+  Future<String?>? _refreshFuture;
 
   // Candidate URLs only active in debug builds (kDebugMode)
   static List<String> get candidateUrls {
@@ -19,6 +25,7 @@ class ApiService {
       return const [];
     }
     return const [
+      'https://test.autoriders.download',
       'http://127.0.0.1:8000',
       'http://10.197.51.51:8000',
       'http://192.168.54.41:8000',
@@ -33,7 +40,7 @@ class ApiService {
   static String get defaultBaseUrl {
     const envUrl = String.fromEnvironment('API_BASE_URL', defaultValue: String.fromEnvironment('API_URL'));
     if (envUrl.isNotEmpty) return envUrl;
-    return 'http://127.0.0.1:8000';
+    return 'https://test.autoriders.download';
   }
 
   ApiService._internal() {
@@ -41,9 +48,20 @@ class ApiService {
       BaseOptions(
         baseUrl: defaultBaseUrl,
         // Generous timeouts for mobile cellular data and TLS handshakes
-        connectTimeout: const Duration(seconds: 15),
-        receiveTimeout: const Duration(seconds: 20),
-        sendTimeout: const Duration(seconds: 20),
+        connectTimeout: const Duration(seconds: 12),
+        receiveTimeout: const Duration(seconds: 15),
+        sendTimeout: const Duration(seconds: 15),
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+        },
+      ),
+    );
+    _refreshDio = Dio(
+      BaseOptions(
+        baseUrl: defaultBaseUrl,
+        connectTimeout: const Duration(seconds: 10),
+        receiveTimeout: const Duration(seconds: 12),
         headers: {
           'Content-Type': 'application/json',
           'Accept': 'application/json',
@@ -51,11 +69,11 @@ class ApiService {
       ),
     );
 
-    // Request interceptor to attach JWT token
+    // Request interceptor to attach JWT token from memory cache first
     dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) async {
-          final token = await storage.read(key: 'jwt_token');
+          final token = await getToken();
           if (token != null && token.isNotEmpty) {
             options.headers['Authorization'] = 'Bearer $token';
           }
@@ -66,29 +84,19 @@ class ApiService {
           final path = e.requestOptions.path;
           final alreadyRetried = e.requestOptions.extra['retried_refresh'] == true;
 
-          // Attempt SimpleJWT refresh rotation on 401 before forcing logout
+          // Attempt SimpleJWT refresh rotation on 401 before forcing logout (deduplicated)
           if (status == 401 &&
               !alreadyRetried &&
               !path.contains('/v1/auth/login') &&
               !path.contains('/v1/auth/refresh')) {
-            final refreshToken = await storage.read(key: 'refresh_token');
-            if (refreshToken != null && refreshToken.isNotEmpty) {
+            final newAccess = await _refreshAccessToken();
+            if (newAccess != null && newAccess.isNotEmpty) {
               try {
-                final refreshDio = Dio(BaseOptions(baseUrl: dio.options.baseUrl));
-                final r = await refreshDio.post('/v1/auth/refresh', data: {'refresh': refreshToken});
-                final newAccess = r.data?['access'] as String?;
-                final newRefresh = r.data?['refresh'] as String?;
-                if (newAccess != null && newAccess.isNotEmpty) {
-                  await storage.write(key: 'jwt_token', value: newAccess);
-                  if (newRefresh != null && newRefresh.isNotEmpty) {
-                    await storage.write(key: 'refresh_token', value: newRefresh);
-                  }
-                  final opts = e.requestOptions;
-                  opts.extra['retried_refresh'] = true;
-                  opts.headers['Authorization'] = 'Bearer $newAccess';
-                  final retryRes = await dio.fetch(opts);
-                  return handler.resolve(retryRes);
-                }
+                final opts = e.requestOptions;
+                opts.extra['retried_refresh'] = true;
+                opts.headers['Authorization'] = 'Bearer $newAccess';
+                final retryRes = await dio.fetch(opts);
+                return handler.resolve(retryRes);
               } catch (_) {
                 // Fall through to unauthorized logout
               }
@@ -97,8 +105,7 @@ class ApiService {
 
           // If token expired, invalidated via password reset, or driver deactivated
           if (status == 401) {
-            await storage.delete(key: 'jwt_token');
-            await storage.delete(key: 'refresh_token');
+            await clearToken();
             onUnauthorized?.call();
             return handler.next(e);
           }
@@ -119,7 +126,7 @@ class ApiService {
                   final opts = e.requestOptions;
                   opts.baseUrl = candidate;
                   opts.extra['tried_candidates'] = tried;
-                  opts.connectTimeout = const Duration(seconds: 3);
+                  opts.connectTimeout = const Duration(seconds: 2);
                   final response = await dio.fetch(opts);
                   // Connection succeeded! Update baseUrl for all subsequent requests
                   dio.options.baseUrl = candidate;
@@ -165,25 +172,73 @@ class ApiService {
     return 'Unable to connect to server.';
   }
 
-  // Token storage helpers
+  Future<String?> _refreshAccessToken() {
+    final existing = _refreshFuture;
+    if (existing != null) return existing;
+
+    final future = () async {
+      try {
+        final refreshToken = await getRefreshToken();
+        if (refreshToken == null || refreshToken.isEmpty) return null;
+        _refreshDio.options.baseUrl = dio.options.baseUrl;
+        final r = await _refreshDio.post('/v1/auth/refresh', data: {'refresh': refreshToken});
+        final newAccess = r.data?['access'] as String?;
+        final newRefresh = r.data?['refresh'] as String?;
+        if (newAccess != null && newAccess.isNotEmpty) {
+          await saveToken(newAccess);
+          if (newRefresh != null && newRefresh.isNotEmpty) {
+            await saveRefreshToken(newRefresh);
+          }
+          return newAccess;
+        }
+      } catch (_) {
+        // Refresh failed
+      }
+      return null;
+    }();
+
+    _refreshFuture = future;
+    future.whenComplete(() {
+      if (identical(_refreshFuture, future)) {
+        _refreshFuture = null;
+      }
+    });
+    return future;
+  }
+
+  // Token storage helpers (backed by in-memory cache for zero-lag reads)
   Future<void> saveToken(String token) async {
+    _cachedToken = token;
     await storage.write(key: 'jwt_token', value: token);
   }
 
   Future<void> saveRefreshToken(String refreshToken) async {
+    _cachedRefreshToken = refreshToken;
     await storage.write(key: 'refresh_token', value: refreshToken);
   }
 
   Future<String?> getToken() async {
-    return await storage.read(key: 'jwt_token');
+    if (_cachedToken != null && _cachedToken!.isNotEmpty) {
+      return _cachedToken;
+    }
+    _cachedToken = await storage.read(key: 'jwt_token');
+    return _cachedToken;
   }
 
   Future<String?> getRefreshToken() async {
-    return await storage.read(key: 'refresh_token');
+    if (_cachedRefreshToken != null && _cachedRefreshToken!.isNotEmpty) {
+      return _cachedRefreshToken;
+    }
+    _cachedRefreshToken = await storage.read(key: 'refresh_token');
+    return _cachedRefreshToken;
   }
 
   Future<void> clearToken() async {
-    await storage.delete(key: 'jwt_token');
-    await storage.delete(key: 'refresh_token');
+    _cachedToken = null;
+    _cachedRefreshToken = null;
+    await Future.wait([
+      storage.delete(key: 'jwt_token'),
+      storage.delete(key: 'refresh_token'),
+    ]);
   }
 }
