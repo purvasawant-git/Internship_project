@@ -1,0 +1,9 @@
+{
+  "drivers": 30,
+  "accounts_user": 31,
+  "branches": 5,
+  "ride_categories": 10,
+  "admin_profiles": 0,
+  "admin_branch_scopes": 0,
+  "admin_category_scopes": 0
+}
