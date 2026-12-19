@@ -1,9 +1,10 @@
 import { useState } from 'react'
-import { STEADY_DRIVERS } from '../../data/payrollData'
+import { STEADY_DRIVERS, INITIAL_REIMBURSEMENTS } from '../../data/payrollData'
 import { useToast } from '../../components/common/Toast'
 import { ShowHelpButton, PageHelpBanner } from '../../components/common/PageHelpBanner'
 import { PayrollRefreshButton } from '../../components/common/PayrollRefreshButton'
 import { MonthYearPicker } from '../../components/common/MonthYearPicker'
+import { DatePicker } from '../../components/common/UnifiedCalendars'
 import { PayrollSuperAdminFilters } from '../../components/payroll/PayrollSuperAdminFilters'
 
 const PRESET_EXPENSE_TYPES = [
@@ -36,7 +37,7 @@ export default function PayrollInputsReimbursementPage() {
   const [selectedBranch, setSelectedBranch] = useState('All Branches')
   const [selectedCategory, setSelectedCategory] = useState('All Categories')
 
-  const [records, setRecords] = useState<ReimbursementRecord[]>([])
+  const [records, setRecords] = useState<ReimbursementRecord[]>(INITIAL_REIMBURSEMENTS)
 
   // Modals
   const [showModal, setShowModal] = useState(false)
@@ -185,16 +186,16 @@ export default function PayrollInputsReimbursementPage() {
     <div className="flex-1 flex flex-col min-h-[calc(100vh-3.75rem)] bg-white font-sans">
       {/* ── Top Bar ── */}
       <div className="shrink-0 bg-white border-b border-slate-200 px-3 sm:px-6 py-2.5 shadow-2xs z-30 flex items-center justify-between">
-        <div className="flex items-center gap-1.5 text-xs select-none">
+        <div className="flex items-center gap-1.5 text-[13px] select-none">
           <span className="font-medium text-slate-500">Payroll</span>
           <span className="text-slate-300">/</span>
           <span className="font-medium text-slate-500">Payroll Inputs</span>
           <span className="text-slate-300">/</span>
-          <span className="font-bold text-slate-900">Reimbursement</span>
+          <span className="font-semibold text-slate-900 text-[17px]">Reimbursement</span>
         </div>
 
         <div className="flex items-center gap-3">
-          <div className="text-xs text-slate-500">
+          <div className="text-[12px] text-slate-500">
             Showing <strong>{filteredRecords.length}</strong> claims
           </div>
           <PayrollRefreshButton label="Reimbursements refreshed" />
@@ -451,18 +452,15 @@ export default function PayrollInputsReimbursementPage() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Bill Date</label>
-                  <input
-                    type="date"
+                  <DatePicker
                     value={form.billDateIso || '2026-05-14'}
-                    onChange={(e) => {
-                      const val = e.target.value
+                    onChange={(val) => {
                       if (!val) return
                       const [yyyy, mm, dd] = val.split('-')
                       const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
                       const formatted = `${parseInt(dd, 10)} ${monthNames[parseInt(mm, 10) - 1]} ${yyyy}`
                       setForm({ ...form, billDate: formatted, billDateIso: val })
                     }}
-                    className="w-full h-8 px-2.5 rounded-lg border border-slate-300 focus:border-slate-800 bg-white text-xs text-slate-800 cursor-pointer shadow-2xs focus:outline-none"
                     placeholder="e.g. 14 May 2026"
                   />
                 </div>

@@ -14,7 +14,7 @@ export interface EmptyPagePlaceholderProps {
 const PATH_TITLE_MAP: Record<string, { category: string; title: string }> = {
   // Chauffeur Leave
   '/chauffeur/leave/calendar': { category: 'Chauffeur Management / Leave', title: 'Leave Calendar' },
-  '/chauffeur/leave/employee': { category: 'Chauffeur Management / Leave', title: 'Employee Leave' },
+  '/chauffeur/leave/employee': { category: 'Chauffeur Management / Leave', title: 'Leave Tracker' },
   '/chauffeur/leave/granter': { category: 'Chauffeur Management / Leave', title: 'Leave Granter' },
   // Chauffeur Attendance
   '/chauffeur/attendance/who-is-in': { category: 'Chauffeur Management / Attendance', title: 'Who Is In' },

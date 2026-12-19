@@ -41,7 +41,7 @@ export function ShowHelpButton({
       type="button"
       onClick={onToggle}
       title={isOpen ? 'Hide page information' : 'Show page description and help'}
-      className={`h-7.5 px-3 py-1 text-xs font-semibold rounded-lg border border-blue-600 bg-white text-blue-600 hover:bg-blue-50 transition-colors flex items-center cursor-pointer shadow-2xs shrink-0 select-none ${className}`}
+      className={`h-9 px-3 text-[13px] font-semibold rounded-[6px] border border-blue-600 bg-white text-blue-600 hover:bg-blue-50 transition-colors flex items-center cursor-pointer shrink-0 select-none ${className}`}
     >
       {isOpen ? 'Hide Help' : 'Show Help'}
     </button>

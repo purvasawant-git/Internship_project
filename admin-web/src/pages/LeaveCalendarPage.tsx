@@ -5,6 +5,7 @@ import { can } from '../auth/rbac'
 import { useToast } from '../components/common/Toast'
 import { getTodayIst } from '../utils/dateUtils'
 import type { BranchItem } from '../types/operations'
+import { PageTopBar } from '../components/common/PageChrome'
 
 interface LeaveTypeOption {
   value: string
@@ -36,7 +37,7 @@ function getLeaveDeductionUnits(value: string, options: LeaveTypeOption[] = DEFA
   return getLeaveOptionMeta(value, options).units
 }
 
-import { PageHelpBanner, ShowHelpButton } from '../components/common/PageHelpBanner'
+import { PageHelpBanner } from '../components/common/PageHelpBanner'
 
 // Helper to format date strictly to DD-MM-YYYY
 function formatDateDDMMYYYY(dateStr: string): string {
@@ -802,37 +803,15 @@ export default function LeaveCalendarPage() {
   }
 
   return (
-    <div className="flex-1 flex flex-col min-h-[calc(100vh-3.75rem)] bg-slate-50 font-sans">
-      {/* ── 1. Top Bar: Path String on Left + Actions on Right ── */}
-      <div className="shrink-0 bg-white border-b border-slate-200 px-3 sm:px-6 py-2.5 shadow-2xs z-30">
-        <div className="flex items-center justify-between gap-3">
-          {/* Breadcrumb Path */}
-          <div className="flex items-center gap-1.5 text-xs select-none min-w-0">
-            <span className="font-medium text-slate-500">Chauffeur Management</span>
-            <span className="text-slate-300">/</span>
-            <span className="font-medium text-slate-500">Leave</span>
-            <span className="text-slate-300">/</span>
-            <span className="font-bold text-slate-900 truncate">Leave Calendar</span>
-          </div>
-
-          {/* Action Buttons: Refresh & Show Help */}
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleRefresh}
-              disabled={isRefreshing}
-              title="Refresh calendar data"
-              className="h-9 w-9 p-1 text-slate-600 hover:text-slate-900 bg-white hover:bg-slate-50 border border-slate-200 rounded-[6px] shadow-2xs transition-colors flex items-center justify-center cursor-pointer shrink-0"
-            >
-              <span className={`material-symbols-outlined text-[16px] ${isRefreshing ? 'animate-spin' : ''}`}>
-                refresh
-              </span>
-            </button>
-
-            <ShowHelpButton isOpen={showHelp} onToggle={() => setShowHelp((prev) => !prev)} />
-          </div>
-        </div>
-      </div>
+    <div className="flex-1 flex flex-col min-h-[calc(100vh-3.75rem)] bg-white font-['Inter',sans-serif]">
+      <PageTopBar
+        breadcrumbs={['Chauffeur Management', 'Leave', 'Leave Calendar']}
+        onRefresh={handleRefresh}
+        refreshing={isRefreshing}
+        refreshTitle="Refresh calendar data"
+        showHelp={showHelp}
+        onToggleHelp={() => setShowHelp((prev) => !prev)}
+      />
 
       {/* ── Help / Description Banner (Toggled via 'Show Help') ── */}
       <PageHelpBanner isOpen={showHelp} onClose={() => setShowHelp(false)}>

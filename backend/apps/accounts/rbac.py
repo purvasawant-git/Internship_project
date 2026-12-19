@@ -66,7 +66,12 @@ class LoginRateThrottle(ScopedRateThrottle):
 def is_super_admin(user) -> bool:
     if not user or not getattr(user, "is_authenticated", False):
         return False
-    return user.groups.filter(name="super_admin").exists()
+    cached = getattr(user, "_rbac_is_super", None)
+    if cached is not None:
+        return cached
+    val = user.groups.filter(name="super_admin").exists()
+    setattr(user, "_rbac_is_super", val)
+    return val
 
 
 def get_user_role(user) -> str | None:
@@ -83,21 +88,31 @@ def get_allowed_branches(user) -> list[int] | None:
     """Returns None for unrestricted super_admin, or list of allowed branch IDs ([] = no access)."""
     if is_super_admin(user):
         return None
+    if hasattr(user, "_rbac_branches"):
+        return getattr(user, "_rbac_branches")
     profile = getattr(user, "admin_profile", None)
     if not profile:
-        return []
-    return list(AdminBranchScope.objects.filter(admin_profile=profile).values_list("branch_id", flat=True))
+        res: list[int] | None = []
+    else:
+        res = list(AdminBranchScope.objects.filter(admin_profile=profile).values_list("branch_id", flat=True))
+    setattr(user, "_rbac_branches", res)
+    return res
 
 
 def get_allowed_categories(user) -> list[int] | None:
     """Returns None for unrestricted super_admin or when no category scope rows exist (all within allowed branches)."""
     if is_super_admin(user):
         return None
+    if hasattr(user, "_rbac_categories"):
+        return getattr(user, "_rbac_categories")
     profile = getattr(user, "admin_profile", None)
     if not profile:
-        return None
-    ids = list(AdminCategoryScope.objects.filter(admin_profile=profile).values_list("ride_category_id", flat=True))
-    return ids if ids else None
+        res: list[int] | None = None
+    else:
+        ids = list(AdminCategoryScope.objects.filter(admin_profile=profile).values_list("ride_category_id", flat=True))
+        res = ids if ids else None
+    setattr(user, "_rbac_categories", res)
+    return res
 
 
 def is_branch_allowed(user, branch_id: int | None) -> bool:

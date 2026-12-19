@@ -74,10 +74,54 @@ class AdminAttendanceOverviewView(APIView):
         if search:
             drv_qs = drv_qs.filter(Q(name__icontains=search) | Q(mobile__icontains=search))
         if status_filter and status_filter != "all":
-            drv_qs = drv_qs.filter(
-                attendance_records__date__range=(start_date, end_date),
-                attendance_records__status=status_filter,
-            ).distinct()
+            if status_filter == "active":
+                drv_qs = drv_qs.filter(
+                    shifts__business_date__range=(start_date, end_date),
+                    shifts__status=ShiftStatus.OPEN,
+                ).distinct()
+            elif status_filter == "completed":
+                drv_qs = drv_qs.filter(
+                    shifts__business_date__range=(start_date, end_date),
+                    shifts__status__in=[ShiftStatus.CLOSED, ShiftStatus.AUTO_CLOSED],
+                ).distinct()
+            elif status_filter == "flagged":
+                drv_qs = drv_qs.filter(
+                    (
+                        Q(
+                            attendance_records__date__range=(start_date, end_date),
+                            attendance_records__status="review",
+                        )
+                        | Q(
+                            attendance_records__date__range=(start_date, end_date),
+                            attendance_records__is_flagged=True,
+                        )
+                        | Q(
+                            attendance_records__date__range=(start_date, end_date),
+                            attendance_records__flag_mask__gt=0,
+                        )
+                        | Q(
+                            shifts__business_date__range=(start_date, end_date),
+                            shifts__in_flagged=True,
+                        )
+                        | Q(
+                            shifts__business_date__range=(start_date, end_date),
+                            shifts__out_flagged=True,
+                        )
+                        | Q(
+                            shifts__business_date__range=(start_date, end_date),
+                            shifts__in_is_mocked=True,
+                        )
+                        | Q(
+                            shifts__business_date__range=(start_date, end_date),
+                            shifts__out_is_mocked=True,
+                        )
+                    )
+                ).distinct()
+            else:
+                drv_qs = drv_qs.filter(
+                    attendance_records__date__range=(start_date, end_date),
+                    attendance_records__status=status_filter,
+                ).distinct()
 
         total = drv_qs.count()
         total_pages = max(1, (total + limit - 1) // limit)

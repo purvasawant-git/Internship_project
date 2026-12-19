@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { apiClient } from '../api/client'
 import { useToast } from '../components/common/Toast'
 import { TablePagination } from '../components/common/TablePagination'
+import { PageTopBar, PageFilterBar } from '../components/common/PageChrome'
 import { useScopedBranchesAndCategories } from '../hooks/useScopedBranchesAndCategories'
 
 interface OvertimeRow {
@@ -85,69 +86,50 @@ export default function OvertimePage() {
   }
 
   return (
-    <div className="flex-1 flex flex-col min-h-[calc(100vh-3.75rem)] bg-slate-50">
-      {/* Top Bar */}
-      <div className="shrink-0 bg-white border-b border-slate-200 px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="text-[12px] text-slate-500">
-            Chauffeur Management / Attendance / <strong className="text-slate-900">Overtime</strong>
-          </div>
-          <h1 className="text-[18px] font-bold text-slate-900 mt-0.5">Overtime Records ({total})</h1>
-        </div>
-        <div className="flex items-center gap-2">
+    <div className="flex-1 flex flex-col min-h-[calc(100vh-3.75rem)] bg-white font-['Inter',sans-serif]">
+      <PageTopBar
+        breadcrumbs={['Chauffeur Management', 'Attendance', 'Overtime']}
+        countText={
+          <>
+            Showing <strong className="text-slate-800">{total}</strong> records
+          </>
+        }
+        onRefresh={fetchOvertime}
+        refreshing={loading}
+        actions={
           <button
             type="button"
             onClick={handleExport}
-            className="h-9 px-3.5 text-[13px] font-medium bg-white text-slate-600 hover:text-slate-900 border border-slate-200 rounded-[6px] hover:bg-slate-50 cursor-pointer flex items-center gap-1.5"
+            className="h-9 px-3.5 text-[13px] font-medium bg-white text-slate-700 hover:text-slate-900 border border-slate-300 rounded-[6px] hover:bg-slate-50 cursor-pointer flex items-center gap-1.5 transition-colors"
           >
-            <span className="material-symbols-outlined text-[15px]">download</span>
+            <span className="material-symbols-outlined text-[16px]">download</span>
             <span>Export</span>
           </button>
-          <button
-            type="button"
-            onClick={fetchOvertime}
-            className="h-9 px-3.5 text-[13px] font-medium bg-white text-slate-600 hover:text-slate-900 border border-slate-200 rounded-[6px] hover:bg-slate-50 cursor-pointer flex items-center gap-1.5"
-          >
-            <span className={`material-symbols-outlined text-[15px] ${loading ? 'animate-spin' : ''}`}>refresh</span>
-            <span>Refresh</span>
-          </button>
-        </div>
-      </div>
+        }
+      />
 
-      {/* Filter Bar: Search | Branch (first) | Ride Category (second) */}
-      <div className="bg-white border-b border-slate-200 px-4 sm:px-6 py-3 flex flex-wrap items-center gap-3">
-        <input
-          type="text"
-          value={search}
-          onChange={(e) => { setSearch(e.target.value); setPage(1) }}
-          placeholder="Search driver name or mobile..."
-          className="h-9 px-3 text-[13px] bg-white border border-slate-300 rounded-[6px] w-64 focus:outline-none focus:ring-1 focus:ring-slate-900"
-        />
-        <select
-          value={selectedBranch}
-          disabled={isBranchLocked}
-          onChange={(e) => { setSelectedBranch(e.target.value); setPage(1) }}
-          title="Filter by Branch"
-          className="h-9 px-3 text-[13px] bg-white border border-slate-300 rounded-[6px] focus:outline-none focus:ring-1 focus:ring-slate-900 disabled:bg-slate-100 disabled:text-slate-500"
-        >
-          {!isBranchLocked && <option value="All">All Branches</option>}
-          {branches.map((b) => (
-            <option key={b.id} value={String(b.id)}>{b.name}</option>
-          ))}
-        </select>
-        <select
-          value={selectedCategory}
-          disabled={isCategoryLocked}
-          onChange={(e) => { setSelectedCategory(e.target.value); setPage(1) }}
-          title="Filter by Ride Category"
-          className="h-9 px-3 text-[13px] bg-white border border-slate-300 rounded-[6px] focus:outline-none focus:ring-1 focus:ring-slate-900 disabled:bg-slate-100 disabled:text-slate-500"
-        >
-          {!isCategoryLocked && <option value="All">All Categories</option>}
-          {filteredCategories.map((c) => (
-            <option key={c.id} value={String(c.id)}>{c.name}</option>
-          ))}
-        </select>
-      </div>
+      <PageFilterBar
+        search={search}
+        onSearchChange={(val) => {
+          setSearch(val)
+          setPage(1)
+        }}
+        searchPlaceholder="Search driver name or mobile..."
+        branches={branches}
+        selectedBranch={selectedBranch}
+        onBranchChange={(val) => {
+          setSelectedBranch(val)
+          setPage(1)
+        }}
+        isBranchLocked={isBranchLocked}
+        categories={filteredCategories}
+        selectedCategory={selectedCategory}
+        onCategoryChange={(val) => {
+          setSelectedCategory(val)
+          setPage(1)
+        }}
+        isCategoryLocked={isCategoryLocked}
+      />
 
       {/* Full-width End-to-End Table (no card wrapper) */}
       <div className="flex-1 bg-white flex flex-col">

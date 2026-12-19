@@ -29,7 +29,7 @@ export function PayrollRefreshButton({
       onClick={handleClick}
       disabled={isRefreshing}
       title="Refresh page data"
-      className="h-7.5 w-7.5 p-1 text-slate-600 hover:text-slate-900 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg shadow-2xs transition-colors flex items-center justify-center cursor-pointer shrink-0 disabled:opacity-60"
+      className="h-9 w-9 p-1 text-slate-600 hover:text-slate-900 bg-white hover:bg-slate-50 border border-slate-300 rounded-[6px] transition-colors flex items-center justify-center cursor-pointer shrink-0 disabled:opacity-60"
     >
       <span
         className={`material-symbols-outlined text-[17px] ${

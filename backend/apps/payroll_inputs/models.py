@@ -255,3 +255,80 @@ class FinalSettlement(models.Model):
 
     class Meta:
         db_table = "final_settlements"
+
+
+class DriverSalaryPackage(models.Model):
+    """PostgreSQL persistence for driver salary packages (synced with Mongo salary_configs)."""
+
+    driver = models.OneToOneField(
+        Driver,
+        on_delete=models.CASCADE,
+        related_name="salary_package",
+        db_column="driver_id",
+    )
+    basic = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("12000.00"))
+    hra = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("2500.00"))
+    convenience = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("1600.00"))
+    other_allowance = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("5500.00"))
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="salary_package_updates",
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "driver_salary_packages"
+        default_permissions = ()
+
+
+class TaxRegimeSettings(models.Model):
+    """Global table header & custom column definitions for Statutory / Income Tax rules."""
+
+    pf_header = models.CharField(max_length=100, default="PF (Provident Fund)")
+    esic_header = models.CharField(max_length=100, default="ESIC")
+    pt_header = models.CharField(max_length=100, default="PT (Professional Tax)")
+    custom_columns = models.JSONField(default=list)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "tax_regime_settings"
+        default_permissions = ()
+
+
+class TaxRegimeRule(models.Model):
+    """PostgreSQL persistence for branch/state statutory & tax rules (synced with Mongo tax_regime_rules)."""
+
+    branch = models.ForeignKey(
+        Branch,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="tax_rules",
+        db_column="branch_id",
+    )
+    branch_state = models.CharField(max_length=120, db_index=True)
+    regime = models.CharField(max_length=120, default="New Regime (Sec 115BAC)")
+    pf_rate = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("12.00"))
+    pf_base = models.CharField(max_length=20, default="Gross")
+    esic_rate = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("0.75"))
+    esic_base = models.CharField(max_length=20, default="Gross")
+    pt_config = models.JSONField(default=dict)
+    custom_cols = models.JSONField(default=dict)
+    version = models.PositiveIntegerField(default=1)
+    is_active = models.BooleanField(default=True, db_index=True)
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="tax_rule_updates",
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "tax_regime_rules_pg"
+        default_permissions = ()
+        ordering = ["id"]

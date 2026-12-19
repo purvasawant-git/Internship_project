@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react'
-import { STEADY_DRIVERS } from '../../data/payrollData'
+import { STEADY_DRIVERS, INITIAL_LEAVE_TRACKER } from '../../data/payrollData'
 import { ShowHelpButton, PageHelpBanner } from '../../components/common/PageHelpBanner'
 import { PayrollRefreshButton } from '../../components/common/PayrollRefreshButton'
 import { DualRangeSlider } from '../../components/common/DualRangeSlider'
@@ -60,7 +60,7 @@ export default function PayrollInputsLeaveTrackerPage() {
     setCapStatusFilter('All')
   }
 
-  const [records] = useState<LeaveTrackerRecord[]>([])
+  const [records] = useState<LeaveTrackerRecord[]>(INITIAL_LEAVE_TRACKER)
 
   const filteredRecords = records.filter((r) => {
     const driver = STEADY_DRIVERS.find((d) => d.empCode === r.empCode)
@@ -97,16 +97,16 @@ export default function PayrollInputsLeaveTrackerPage() {
     <div className="flex-1 flex flex-col min-h-[calc(100vh-3.75rem)] bg-white">
       {/* ── Top Bar ── */}
       <div className="shrink-0 bg-white border-b border-slate-200 px-3 sm:px-6 py-2.5 shadow-2xs z-30 flex items-center justify-between">
-        <div className="flex items-center gap-1.5 text-xs select-none">
+        <div className="flex items-center gap-1.5 text-[13px] select-none">
           <span className="font-medium text-slate-500">Payroll</span>
           <span className="text-slate-300">/</span>
           <span className="font-medium text-slate-500">Payroll Inputs</span>
           <span className="text-slate-300">/</span>
-          <span className="font-bold text-slate-900">Leave Tracker</span>
+          <span className="font-semibold text-slate-900 text-[17px]">Leave Tracker</span>
         </div>
 
         <div className="flex items-center gap-3">
-          <div className="text-xs text-slate-500">
+          <div className="text-[12px] text-slate-500">
             Showing <strong>{filteredRecords.length}</strong> chauffeurs
           </div>
           <PayrollRefreshButton label="Leave tracker refreshed" />

@@ -45,7 +45,13 @@ class PublicCategoryListView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
-        qs = RideCategory.objects.select_related("branch").filter(is_active=True).order_by("name")
+        qs = RideCategory.objects.select_related("branch").all().order_by("name")
+        is_active_param = request.query_params.get("is_active")
+        include_inactive = (request.query_params.get("include_inactive") or "").lower() == "true"
+        if is_active_param is not None:
+            qs = qs.filter(is_active=is_active_param.lower() == "true")
+        elif not include_inactive:
+            qs = qs.filter(is_active=True)
         branch_id = request.query_params.get("branch_id")
         if branch_id:
             try:

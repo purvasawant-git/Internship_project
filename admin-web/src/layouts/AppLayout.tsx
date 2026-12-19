@@ -115,7 +115,7 @@ export default function AppLayout() {
             leafTabs: [
               { label: 'Leave Calendar', to: '/chauffeur/leave/calendar' },
               { label: 'Leave Granter', to: '/chauffeur/leave/granter' },
-              { label: 'Employee Leave', to: '/chauffeur/leave/employee' },
+              { label: 'Leave Tracker', to: '/chauffeur/leave/employee' },
             ],
           },
           {

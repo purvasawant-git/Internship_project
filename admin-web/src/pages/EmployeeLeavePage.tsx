@@ -1,9 +1,12 @@
 import { useState, useMemo, useEffect, useCallback } from 'react'
+import { useLocation } from 'react-router-dom'
 import { apiClient } from '../api/client'
 import { useToast } from '../components/common/Toast'
 import { getTodayIst } from '../utils/dateUtils'
 import { useScopedBranchesAndCategories } from '../hooks/useScopedBranchesAndCategories'
-import { PageHelpBanner, ShowHelpButton } from '../components/common/PageHelpBanner'
+import { PageHelpBanner } from '../components/common/PageHelpBanner'
+import { PageTopBar } from '../components/common/PageChrome'
+import { YearPicker } from '../components/common/UnifiedCalendars'
 
 export interface EmployeeLeaveLedgerRow {
   driver_id: number
@@ -24,14 +27,12 @@ export interface EmployeeLeaveLedgerRow {
 }
 
 export default function EmployeeLeavePage() {
+  const { pathname } = useLocation()
+  const isPayrollContext = pathname.startsWith('/payroll')
   const { showToast } = useToast()
 
   const todayIst = useMemo(() => getTodayIst(), [])
   const currentYearIst = Number(todayIst.slice(0, 4))
-  const yearOptions = useMemo(
-    () => [currentYearIst - 2, currentYearIst - 1, currentYearIst, currentYearIst + 1],
-    [currentYearIst]
-  )
 
   const {
     branches,
@@ -132,7 +133,7 @@ export default function EmployeeLeavePage() {
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `Employee_Leave_${selectedYear}.csv`
+    a.download = `Leave_Tracker_${selectedYear}.csv`
     document.body.appendChild(a)
     a.click()
     document.body.removeChild(a)
@@ -141,48 +142,33 @@ export default function EmployeeLeavePage() {
   }
 
   return (
-    <div className="flex-1 flex flex-col min-h-[calc(100vh-3.75rem)] bg-slate-50 font-sans">
-      {/* Top Bar */}
-      <div className="shrink-0 bg-white border-b border-slate-200 px-3 sm:px-6 py-2.5 shadow-2xs z-30">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-1.5 text-xs select-none min-w-0">
-            <span className="font-medium text-slate-500">Chauffeur Management</span>
-            <span className="text-slate-300">/</span>
-            <span className="font-medium text-slate-500">Leave</span>
-            <span className="text-slate-300">/</span>
-            <span className="font-bold text-slate-900 truncate">Employee Leave</span>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleExport}
-              title="Export employee leave ledger to CSV"
-              className="h-9 px-3.5 text-[13px] font-medium text-slate-600 hover:text-slate-900 bg-white hover:bg-slate-50 border border-slate-200 rounded-[6px] shadow-2xs transition-colors flex items-center gap-1.5 cursor-pointer"
-            >
-              <span className="material-symbols-outlined text-[15px]">download</span>
-              <span>Export</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleRefresh}
-              disabled={isRefreshing}
-              title="Refresh employee leave ledger"
-              className="h-9 w-9 p-1 text-slate-600 hover:text-slate-900 bg-white hover:bg-slate-50 border border-slate-200 rounded-[6px] shadow-2xs transition-colors flex items-center justify-center cursor-pointer shrink-0"
-            >
-              <span className={`material-symbols-outlined text-[16px] ${isRefreshing ? 'animate-spin' : ''}`}>
-                refresh
-              </span>
-            </button>
-
-            <ShowHelpButton isOpen={showHelp} onToggle={() => setShowHelp((prev) => !prev)} />
-          </div>
-        </div>
-      </div>
+    <div className="flex-1 flex flex-col min-h-[calc(100vh-3.75rem)] bg-white font-['Inter',sans-serif]">
+      <PageTopBar
+        breadcrumbs={
+          isPayrollContext
+            ? ['Payroll', 'Payroll Inputs', 'Leave Tracker']
+            : ['Chauffeur Management', 'Leave', 'Leave Tracker']
+        }
+        onRefresh={handleRefresh}
+        refreshing={isRefreshing}
+        refreshTitle="Refresh employee leave ledger"
+        showHelp={showHelp}
+        onToggleHelp={() => setShowHelp((prev) => !prev)}
+        actions={
+          <button
+            type="button"
+            onClick={handleExport}
+            title="Export employee leave ledger to CSV"
+            className="h-9 px-3.5 text-[13px] font-medium text-slate-700 hover:text-slate-900 bg-white hover:bg-slate-50 border border-slate-300 rounded-[6px] transition-colors flex items-center gap-1.5 cursor-pointer"
+          >
+            <span className="material-symbols-outlined text-[16px]">download</span>
+            <span>Export</span>
+          </button>
+        }
+      />
 
       <PageHelpBanner isOpen={showHelp} onClose={() => setShowHelp(false)}>
-        The <strong className="font-semibold text-slate-800">Employee Leave</strong> table derives every chauffeur&apos;s live leave ledger from their joining date, the global monthly policy in Admin Tools, mobile applications, Leave Grantor approvals, and Attendance absent days.
+        The <strong className="font-semibold text-slate-800">Leave Tracker</strong> table derives every chauffeur&apos;s live leave ledger from their joining date, the global monthly policy in Admin Tools, mobile applications, Leave Grantor approvals, and Attendance absent days. (Read-only view)
       </PageHelpBanner>
 
       {/* Top Filter Bar: Chauffeur/Employee | Year | Branch | Category */}
@@ -215,22 +201,11 @@ export default function EmployeeLeavePage() {
           </div>
         </div>
 
-        <div className="w-28">
+        <div className="w-32">
           <label className="block text-[11.5px] font-medium text-slate-500 uppercase tracking-wider mb-1">
             Year
           </label>
-          <select
-            value={selectedYear}
-            onChange={(e) => setSelectedYear(Number(e.target.value))}
-            title="Filter leave calculations by year"
-            className="w-full h-9 px-2.5 text-[13px] rounded-[6px] border border-slate-300 bg-white text-slate-800 font-semibold focus:outline-none focus:ring-1 focus:ring-slate-800 cursor-pointer shadow-2xs"
-          >
-            {yearOptions.map((yr) => (
-              <option key={yr} value={yr}>
-                {yr}
-              </option>
-            ))}
-          </select>
+          <YearPicker value={selectedYear} onChange={setSelectedYear} />
         </div>
 
         <div className="w-48">

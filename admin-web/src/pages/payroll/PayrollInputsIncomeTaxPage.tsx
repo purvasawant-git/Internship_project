@@ -1,8 +1,11 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { apiClient } from '../../api/client'
+import { useAuth } from '../../auth/AuthContext'
+import { can } from '../../auth/rbac'
+import { useScopedBranchesAndCategories } from '../../hooks/useScopedBranchesAndCategories'
 import { useToast } from '../../components/common/Toast'
-import { ShowHelpButton, PageHelpBanner } from '../../components/common/PageHelpBanner'
-import { PayrollRefreshButton } from '../../components/common/PayrollRefreshButton'
-import { PayrollSuperAdminFilters } from '../../components/payroll/PayrollSuperAdminFilters'
+import { PageHelpBanner } from '../../components/common/PageHelpBanner'
+import { PageTopBar, PageFilterBar } from '../../components/common/PageChrome'
 
 export type DeductionBase = 'Gross' | 'Net' | 'Basic'
 export type PtOperator = 'Greater than' | 'Less than' | 'Equal to'
@@ -16,13 +19,16 @@ export interface PtSlabConfig {
 }
 
 export interface TaxRegimeRow {
-  id: string
-  branchState: string
+  id: number
+  branch_id: number | null
+  branch_name: string
+  branch_state: string
   regime: string
   pf: { rate: number; base: DeductionBase }
   esic: { rate: number; base: DeductionBase }
   pt: PtSlabConfig
-  customCols: Record<string, { rate: number; base: DeductionBase }>
+  custom_cols: Record<string, { rate: number; base: DeductionBase }>
+  version: number
 }
 
 export interface CustomColumn {
@@ -32,585 +38,520 @@ export interface CustomColumn {
   defaultBase: DeductionBase
 }
 
-const INITIAL_ROWS: TaxRegimeRow[] = [
-  {
-    id: 'row-1',
-    branchState: 'Ahmedabad (Gujarat)',
-    regime: 'New Regime (Sec 115BAC)',
-    pf: { rate: 12.0, base: 'Gross' },
-    esic: { rate: 0.75, base: 'Gross' },
-    pt: { operator: 'Greater than', threshold: 7500, rate: 2.0, gender: 'Male' },
-    customCols: {},
-  },
-  {
-    id: 'row-2',
-    branchState: 'Mumbai (Maharashtra)',
-    regime: 'New Regime (Sec 115BAC)',
-    pf: { rate: 12.0, base: 'Gross' },
-    esic: { rate: 0.75, base: 'Gross' },
-    pt: { operator: 'Greater than', threshold: 7500, rate: 2.5, gender: 'Male' },
-    customCols: {},
-  },
-  {
-    id: 'row-3',
-    branchState: 'Delhi (Delhi)',
-    regime: 'New Regime (Sec 115BAC)',
-    pf: { rate: 12.0, base: 'Gross' },
-    esic: { rate: 0.75, base: 'Gross' },
-    pt: { operator: 'Less than', threshold: 7500, rate: 0.0, gender: 'Female' },
-    customCols: {},
-  },
-  {
-    id: 'row-4',
-    branchState: 'Bangalore (Karnataka)',
-    regime: 'New Regime (Sec 115BAC)',
-    pf: { rate: 12.0, base: 'Gross' },
-    esic: { rate: 0.75, base: 'Gross' },
-    pt: { operator: 'Greater than', threshold: 15000, rate: 2.0, gender: 'Male' },
-    customCols: {},
-  },
-  {
-    id: 'row-5',
-    branchState: 'Pune (Maharashtra)',
-    regime: 'New Regime (Sec 115BAC)',
-    pf: { rate: 12.0, base: 'Gross' },
-    esic: { rate: 0.75, base: 'Gross' },
-    pt: { operator: 'Greater than', threshold: 25000, rate: 2.5, gender: 'Female' },
-    customCols: {},
-  },
-  {
-    id: 'row-6',
-    branchState: 'Hyderabad (Telangana)',
-    regime: 'New Regime (Sec 115BAC)',
-    pf: { rate: 12.0, base: 'Gross' },
-    esic: { rate: 0.75, base: 'Gross' },
-    pt: { operator: 'Equal to', threshold: 7500, rate: 1.5, gender: 'Male' },
-    customCols: {},
-  },
-]
-
-const BRANCH_STATE_OPTIONS = [
-  'Ahmedabad (Gujarat)',
-  'Mumbai (Maharashtra)',
-  'Delhi (Delhi)',
-  'Bangalore (Karnataka)',
-  'Pune (Maharashtra)',
-  'Hyderabad (Telangana)',
-  'Chennai (Tamil Nadu)',
-  'Kolkata (West Bengal)',
-]
-
 export default function PayrollInputsIncomeTaxPage() {
+  const { user } = useAuth()
   const { showToast } = useToast()
+  const canEdit = can(user, 'edit', 'payroll')
+
+  const {
+    branches,
+    filteredCategories,
+    selectedBranch,
+    setSelectedBranch,
+    selectedCategory,
+    setSelectedCategory,
+    isBranchLocked,
+    isCategoryLocked,
+  } = useScopedBranchesAndCategories()
+
   const [search, setSearch] = useState('')
-  const [selectedBranch, setSelectedBranch] = useState('All Branches')
-  const [selectedCategory, setSelectedCategory] = useState('All Categories')
   const [showHelp, setShowHelp] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [rows, setRows] = useState<TaxRegimeRow[]>([])
 
-  // Rows state: Fully editable in-table
-  const [rows, setRows] = useState<TaxRegimeRow[]>(INITIAL_ROWS)
-
-  // Top header values: Manually editable directly within the table
   const [pfHeader, setPfHeader] = useState('PF (Provident Fund)')
   const [esicHeader, setEsicHeader] = useState('ESIC')
   const [ptHeader, setPtHeader] = useState('PT (Professional Tax)')
-
-  // Dynamic custom columns added via top right "+ Add Column" button
   const [customColumns, setCustomColumns] = useState<CustomColumn[]>([])
 
-  // ── Handlers for In-Cell Editing ──
-  const updateRowRate = (
-    rowId: string,
-    field: 'pf' | 'esic',
-    newRate: number
-  ) => {
-    setRows((prev) =>
-      prev.map((r) =>
-        r.id === rowId
-          ? { ...r, [field]: { ...r[field], rate: newRate } }
-          : r
-      )
-    )
-  }
+  // Add Column modal
+  const [showAddColModal, setShowAddColModal] = useState(false)
+  const [newColTitle, setNewColTitle] = useState('')
+  const [newColRate, setNewColRate] = useState(1)
+  const [newColBase, setNewColBase] = useState<DeductionBase>('Gross')
 
-  const updateRowBase = (
-    rowId: string,
-    field: 'pf' | 'esic',
-    newBase: DeductionBase
-  ) => {
-    setRows((prev) =>
-      prev.map((r) =>
-        r.id === rowId
-          ? { ...r, [field]: { ...r[field], base: newBase } }
-          : r
-      )
-    )
-  }
-
-  const updateRowPt = (rowId: string, patch: Partial<PtSlabConfig>) => {
-    setRows((prev) =>
-      prev.map((r) =>
-        r.id === rowId ? { ...r, pt: { ...r.pt, ...patch } } : r
-      )
-    )
-  }
-
-  const updateRowCustomRate = (rowId: string, colId: string, newRate: number) => {
-    setRows((prev) =>
-      prev.map((r) => {
-        if (r.id !== rowId) return r
-        const existing = r.customCols[colId] || { rate: 0, base: 'Gross' }
-        return {
-          ...r,
-          customCols: {
-            ...r.customCols,
-            [colId]: { ...existing, rate: newRate },
-          },
+  const fetchRules = useCallback(async () => {
+    setLoading(true)
+    try {
+      const res = await apiClient.get<{
+        settings: {
+          pf_header: string
+          esic_header: string
+          pt_header: string
+          custom_columns: CustomColumn[]
         }
-      })
-    )
-  }
-
-  const updateRowCustomBase = (
-    rowId: string,
-    colId: string,
-    newBase: DeductionBase
-  ) => {
-    setRows((prev) =>
-      prev.map((r) => {
-        if (r.id !== rowId) return r
-        const existing = r.customCols[colId] || { rate: 0, base: 'Gross' }
-        return {
-          ...r,
-          customCols: {
-            ...r.customCols,
-            [colId]: { ...existing, base: newBase },
-          },
-        }
-      })
-    )
-  }
-
-  const updateBranchState = (rowId: string, val: string) => {
-    setRows((prev) =>
-      prev.map((r) => (r.id === rowId ? { ...r, branchState: val } : r))
-    )
-  }
-
-  const handleDeleteRow = (rowId: string) => {
-    setRows((prev) => prev.filter((r) => r.id !== rowId))
-    showToast('State tax configuration row removed', 'info')
-  }
-
-  // ── In-Table Add New State Row ──
-  const handleAddNewRow = () => {
-    const newId = `row-${Date.now()}`
-    const newRow: TaxRegimeRow = {
-      id: newId,
-      branchState: 'Mumbai (Maharashtra)',
-      regime: 'New Regime (Sec 115BAC)',
-      pf: { rate: 12.0, base: 'Gross' },
-      esic: { rate: 0.75, base: 'Gross' },
-      pt: { operator: 'Greater than', threshold: 7500, rate: 2.0, gender: 'Male' },
-      customCols: {},
+        items: TaxRegimeRow[]
+      }>('/v1/admin/payroll/tax-rules')
+      if (res.data?.settings) {
+        setPfHeader(res.data.settings.pf_header || 'PF (Provident Fund)')
+        setEsicHeader(res.data.settings.esic_header || 'ESIC')
+        setPtHeader(res.data.settings.pt_header || 'PT (Professional Tax)')
+        setCustomColumns(
+          Array.isArray(res.data.settings.custom_columns) ? res.data.settings.custom_columns : []
+        )
+      }
+      setRows(Array.isArray(res.data?.items) ? res.data.items : [])
+    } catch {
+      showToast('Failed to load statutory / income tax rules', 'error')
+      setRows([])
+    } finally {
+      setLoading(false)
     }
-    setRows((prev) => [...prev, newRow])
-    showToast('New state tax configuration row added', 'success')
-  }
+  }, [showToast])
 
-  // ── Top Right Button to Add Column to Table ──
-  const handleAddColumn = () => {
-    const colId = `col-${Date.now()}`
-    const colNum = customColumns.length + 1
-    const newCol: CustomColumn = {
-      id: colId,
-      title: colNum === 1 ? 'LWF (Labor Welfare)' : `Custom Deduction ${colNum}`,
-      defaultRate: 0.2,
-      defaultBase: 'Gross',
+  useEffect(() => {
+    void fetchRules()
+  }, [fetchRules])
+
+  const saveRowUpdate = async (row: TaxRegimeRow, patch: Partial<TaxRegimeRow>) => {
+    const nextRow = { ...row, ...patch }
+    setRows((prev) => prev.map((r) => (r.id === row.id ? nextRow : r)))
+    try {
+      const res = await apiClient.patch<TaxRegimeRow>(`/v1/admin/payroll/tax-rules/${row.id}`, {
+        ...patch,
+        version: row.version,
+      })
+      setRows((prev) => prev.map((r) => (r.id === row.id ? res.data : r)))
+    } catch (err: any) {
+      if (err?.response?.status === 409) {
+        showToast(err.response.data?.detail || 'Conflict detected; reloading latest rules', 'error')
+        void fetchRules()
+      } else {
+        showToast(err?.response?.data?.detail || 'Failed to save rule update', 'error')
+      }
     }
-
-    setCustomColumns((prev) => [...prev, newCol])
-
-    // Pre-populate existing rows with default
-    setRows((prev) =>
-      prev.map((r) => ({
-        ...r,
-        customCols: {
-          ...r.customCols,
-          [colId]: { rate: newCol.defaultRate, base: newCol.defaultBase },
-        },
-      }))
-    )
-
-    showToast(`Column "${newCol.title}" added to table`, 'success')
   }
 
-  const handleUpdateColumnTitle = (colId: string, newTitle: string) => {
-    setCustomColumns((prev) =>
-      prev.map((c) => (c.id === colId ? { ...c, title: newTitle } : c))
-    )
+  const handleAddBranchRow = async () => {
+    const firstBranch =
+      selectedBranch !== 'All'
+        ? branches.find((b) => String(b.id) === selectedBranch)
+        : branches[0]
+    try {
+      const res = await apiClient.post<TaxRegimeRow>('/v1/admin/payroll/tax-rules', {
+        branch_id: firstBranch?.id ?? null,
+        branch_state: firstBranch ? firstBranch.name : 'New Branch / State',
+      })
+      setRows((prev) => [...prev, res.data])
+      showToast('Added statutory rule row', 'success')
+    } catch (err: any) {
+      showToast(err?.response?.data?.detail || 'Failed to add row', 'error')
+    }
   }
 
-  const handleDeleteColumn = (colId: string) => {
-    setCustomColumns((prev) => prev.filter((c) => c.id !== colId))
-    showToast('Column removed from table', 'info')
+  const handleDeleteRow = async (row: TaxRegimeRow) => {
+    if (!window.confirm(`Remove statutory rule for ${row.branch_state}?`)) return
+    try {
+      await apiClient.delete(`/v1/admin/payroll/tax-rules/${row.id}`)
+      setRows((prev) => prev.filter((r) => r.id !== row.id))
+      showToast(`Removed ${row.branch_state}`, 'info')
+    } catch (err: any) {
+      showToast(err?.response?.data?.detail || 'Failed to delete rule', 'error')
+    }
   }
 
-  // Filtered rows by search and branch
-  const filteredRows = rows.filter((r) => {
-    const matchesSearch =
-      r.branchState.toLowerCase().includes(search.toLowerCase()) ||
-      r.regime.toLowerCase().includes(search.toLowerCase())
-    const matchesBranch =
-      selectedBranch === 'All Branches' ||
-      r.branchState.toLowerCase().includes(selectedBranch.toLowerCase())
-    return matchesSearch && matchesBranch
-  })
+  const handleAddCustomColumn = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const title = newColTitle.trim()
+    if (!title) return
+    const nextCols = [
+      ...customColumns,
+      { id: `col-${Date.now()}`, title, defaultRate: newColRate, defaultBase: newColBase },
+    ]
+    try {
+      await apiClient.post('/v1/admin/payroll/tax-rules', {
+        action: 'update_settings',
+        pf_header: pfHeader,
+        esic_header: esicHeader,
+        pt_header: ptHeader,
+        custom_columns: nextCols,
+      })
+      setCustomColumns(nextCols)
+      setNewColTitle('')
+      setShowAddColModal(false)
+      showToast(`Added column "${title}"`, 'success')
+    } catch {
+      showToast('Failed to add custom column', 'error')
+    }
+  }
+
+  const filteredRows = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return rows.filter((r) => {
+      if (selectedBranch !== 'All' && r.branch_id !== null && String(r.branch_id) !== selectedBranch) {
+        return false
+      }
+      if (q && !r.branch_state.toLowerCase().includes(q) && !r.branch_name.toLowerCase().includes(q)) {
+        return false
+      }
+      return true
+    })
+  }, [rows, selectedBranch, search])
 
   return (
-    <div className="flex-1 flex flex-col min-h-[calc(100vh-3.75rem)] bg-white font-sans">
-      {/* ── Top Bar ── */}
-      <div className="shrink-0 bg-white border-b border-slate-200 px-3 sm:px-6 py-2.5 shadow-2xs z-30 flex items-center justify-between">
-        <div className="flex items-center gap-1.5 text-xs select-none">
-          <span className="font-medium text-slate-500">Payroll</span>
-          <span className="text-slate-300">/</span>
-          <span className="font-medium text-slate-500">Payroll Inputs</span>
-          <span className="text-slate-300">/</span>
-          <span className="font-bold text-slate-900">Income Tax</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <PayrollRefreshButton label="Income tax rules refreshed" />
-          <ShowHelpButton isOpen={showHelp} onToggle={() => setShowHelp((prev) => !prev)} />
-        </div>
-      </div>
-
-      {/* Page Help Description */}
-      <PageHelpBanner isOpen={showHelp}>
-        On the <strong className="font-semibold text-slate-800">Income Tax & Statutory Computations</strong> page, configure state-level tax regimes and statutory contribution rules. Update formula rates (% × Gross/Net) for PF, ESIC, and PT directly within cells, customize column names, or add new columns.
-      </PageHelpBanner>
-
-      {/* ── Super Admin Branch & Category Filters + Search & Add Column ── */}
-      <PayrollSuperAdminFilters
-        selectedBranch={selectedBranch}
-        onBranchChange={setSelectedBranch}
-        selectedCategory={selectedCategory}
-        onCategoryChange={setSelectedCategory}
-        search={search}
-        onSearchChange={setSearch}
-        searchPlaceholder="Search branch or state..."
-        rightContent={
-          <button
-            type="button"
-            onClick={handleAddColumn}
-            className="h-8 px-3 py-1 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-lg shadow-2xs transition-colors cursor-pointer flex items-center gap-1.5"
-            title="Add a new statutory computation column to the table"
-          >
-            <span className="material-symbols-outlined text-[15px]">view_column</span>
-            <span>+ Add Column</span>
-          </button>
+    <div className="flex-1 flex flex-col min-h-[calc(100vh-3.75rem)] bg-white font-['Inter',sans-serif]">
+      <PageTopBar
+        breadcrumbs={['Payroll', 'Payroll Inputs', 'Income Tax']}
+        onRefresh={() => void fetchRules()}
+        refreshing={loading}
+        showHelp={showHelp}
+        onToggleHelp={() => setShowHelp((prev) => !prev)}
+        actions={
+          canEdit && (
+            <button
+              type="button"
+              onClick={() => setShowAddColModal(true)}
+              className="h-9 px-4 text-[13px] font-semibold text-white bg-[#e11d48] hover:bg-[#be123c] rounded-[6px] transition-colors flex items-center gap-1.5 cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-[16px]">view_column</span>
+              <span>+ Add Column</span>
+            </button>
+          )
         }
       />
 
-      {/* ── Full-Width Edge-to-Edge Fluid Table ── */}
+      <PageHelpBanner isOpen={showHelp} onClose={() => setShowHelp(false)}>
+        <p className="font-semibold text-slate-800 mb-1">Statutory &amp; Income Tax Rules</p>
+        <p>
+          Configure branch/state PF, ESIC, and Professional Tax (PT) slabs. Every edit saves to PostgreSQL with optimistic version locking (`version`) so concurrent sessions cannot overwrite newer changes, and mirrors to `tax_regime_rules`.
+        </p>
+      </PageHelpBanner>
+
+      <PageFilterBar
+        search={search}
+        onSearchChange={setSearch}
+        searchPlaceholder="Search branch or state..."
+        branches={branches}
+        selectedBranch={selectedBranch}
+        onBranchChange={setSelectedBranch}
+        isBranchLocked={isBranchLocked}
+        categories={filteredCategories}
+        selectedCategory={selectedCategory}
+        onCategoryChange={setSelectedCategory}
+        isCategoryLocked={isCategoryLocked}
+      />
+
       <div className="flex-1 flex flex-col bg-white overflow-hidden">
         <div className="flex-1 overflow-auto">
-          <table className="w-full text-left border-collapse min-w-[980px]">
+          <table className="w-full text-left border-collapse min-w-[1000px]">
             <thead>
-              <tr className="bg-[#eef2f6] border-b border-slate-300 text-xs font-semibold text-slate-700 select-none sticky top-0 z-20">
-                <th className="py-3 px-4 w-14 text-center text-slate-600 border-r border-slate-300/80">#</th>
-
-                {/* Branch / State */}
-                <th className="py-3 px-4 w-56 border-r border-slate-300/80 cursor-pointer hover:bg-[#e4ebf3] transition-colors group">
-                  <div className="flex items-center justify-between gap-1">
-                    <span>Branch / State</span>
-                    <span className="material-symbols-outlined text-[8px] opacity-0 group-hover:opacity-100 transition-opacity text-slate-700">
-                      arrow_upward
-                    </span>
-                  </div>
-                </th>
-
-                {/* PF Header */}
-                <th className="py-3 px-4 text-center w-52 border-r border-slate-300/80">
-                  <div className="flex items-center justify-center gap-1">
-                    <input
-                      type="text"
-                      value={pfHeader}
-                      onChange={(e) => setPfHeader(e.target.value)}
-                      title="Click to edit header name"
-                      className="text-xs font-semibold text-slate-700 bg-transparent border-b border-transparent hover:border-slate-400 focus:border-slate-600 focus:bg-transparent text-center px-1 rounded transition-colors focus:outline-none"
-                    />
-                  </div>
-                </th>
-
-                {/* ESIC Header */}
-                <th className="py-3 px-4 text-center w-52 border-r border-slate-300/80">
-                  <div className="flex items-center justify-center gap-1">
-                    <input
-                      type="text"
-                      value={esicHeader}
-                      onChange={(e) => setEsicHeader(e.target.value)}
-                      title="Click to edit header name"
-                      className="text-xs font-semibold text-slate-700 bg-transparent border-b border-transparent hover:border-slate-400 focus:border-slate-600 focus:bg-transparent text-center px-1 rounded transition-colors focus:outline-none"
-                    />
-                  </div>
-                </th>
-
-                {/* PT Header */}
-                <th className="py-3 px-4 text-center min-w-[350px] border-r border-slate-300/80">
-                  <div className="flex items-center justify-center gap-1">
-                    <input
-                      type="text"
-                      value={ptHeader}
-                      onChange={(e) => setPtHeader(e.target.value)}
-                      title="Click to edit header name"
-                      className="text-xs font-semibold text-slate-700 bg-transparent border-b border-transparent hover:border-slate-400 focus:border-slate-600 focus:bg-transparent text-center px-1 rounded transition-colors focus:outline-none"
-                    />
-                  </div>
-                </th>
-
-                {/* Dynamic Custom Added Columns (Manually editable within table) */}
+              <tr className="bg-[#eef2f6] border-b border-slate-300 text-[12px] font-semibold text-slate-700 select-none sticky top-0 z-20">
+                <th className="py-3 px-4 w-12 border-r border-slate-300/80">#</th>
+                <th className="py-3 px-4 border-r border-slate-300/80">Branch / State</th>
+                <th className="py-3 px-4 border-r border-slate-300/80">{pfHeader}</th>
+                <th className="py-3 px-4 border-r border-slate-300/80">{esicHeader}</th>
+                <th className="py-3 px-4 border-r border-slate-300/80">{ptHeader}</th>
                 {customColumns.map((col) => (
-                  <th
-                    key={col.id}
-                    className="py-3 px-3 text-center w-56 border-r border-slate-300/80 bg-blue-50/40"
-                  >
-                    <div className="flex items-center justify-center gap-1">
-                      <input
-                        type="text"
-                        value={col.title}
-                        onChange={(e) => handleUpdateColumnTitle(col.id, e.target.value)}
-                        title="Click to edit column title"
-                        className="text-xs font-semibold text-blue-900 bg-transparent border-b border-blue-200 hover:border-blue-400 focus:border-blue-600 focus:bg-transparent text-center px-1 rounded transition-colors focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteColumn(col.id)}
-                        title="Delete column"
-                        className="text-slate-400 hover:text-rose-600 cursor-pointer p-0.5 ml-1"
-                      >
-                        ✕
-                      </button>
-                    </div>
+                  <th key={col.id} className="py-3 px-4 border-r border-slate-300/80">
+                    {col.title}
                   </th>
                 ))}
-
-                {/* Action Column */}
-                <th className="py-3 px-3 text-center w-16 text-slate-600">
-                  <span>Action</span>
-                </th>
+                {canEdit && <th className="py-3 px-4 text-center w-16">Action</th>}
               </tr>
             </thead>
-
-            <tbody className="divide-y divide-slate-100 text-xs">
-              {filteredRows.map((r, idx) => (
-                <tr key={r.id} className="hover:bg-slate-50/80 transition-colors">
-                  {/* Row index */}
-                  <td className="py-3.5 px-3 text-center text-slate-400 font-mono text-xs border-r border-slate-100">
-                    {idx + 1}
+            <tbody className="divide-y divide-slate-200 text-[13px] text-slate-800">
+              {loading ? (
+                <tr>
+                  <td colSpan={6 + customColumns.length} className="py-12 text-center text-slate-500">
+                    Loading tax rules...
                   </td>
-
-                  {/* Branch / State (Editable selector) */}
-                  <td className="py-3.5 px-4 border-r border-slate-100">
-                    <select
-                      value={r.branchState}
-                      onChange={(e) => updateBranchState(r.id, e.target.value)}
-                      className="w-full h-7 px-2 text-xs font-semibold rounded border border-slate-200 bg-white text-slate-800 hover:border-slate-400 focus:outline-none focus:ring-1 focus:ring-slate-800 cursor-pointer shadow-2xs"
-                    >
-                      {BRANCH_STATE_OPTIONS.map((opt) => (
-                        <option key={opt} value={opt}>
-                          {opt}
-                        </option>
-                      ))}
-                    </select>
+                </tr>
+              ) : filteredRows.length === 0 ? (
+                <tr>
+                  <td colSpan={6 + customColumns.length} className="py-12 text-center text-slate-500">
+                    No statutory rules found.
                   </td>
-
-                  {/* PF: (__% x dropdown(gross / net)) */}
-                  <td className="py-3.5 px-3 border-r border-slate-100">
-                    <div className="flex items-center justify-center gap-1.5">
-                      <div className="relative flex items-center">
-                        <input
-                          type="number"
-                          step="0.1"
-                          min="0"
-                          max="100"
-                          value={r.pf.rate}
-                          onChange={(e) => updateRowRate(r.id, 'pf', parseFloat(e.target.value) || 0)}
-                          className="w-14 h-7 text-center rounded border border-slate-300 bg-white font-mono text-xs font-bold text-slate-800 focus:outline-none focus:ring-1 focus:ring-slate-800 pr-3.5 shadow-2xs"
-                        />
-                        <span className="absolute right-1 text-[10px] text-slate-400 font-bold pointer-events-none">%</span>
-                      </div>
-                      <span className="text-slate-400 font-semibold text-xs">×</span>
+                </tr>
+              ) : (
+                filteredRows.map((row, idx) => (
+                  <tr key={row.id} className="hover:bg-slate-50/70">
+                    <td className="py-2.5 px-4 border-r border-slate-200/80 text-slate-500">{idx + 1}</td>
+                    <td className="py-2.5 px-4 border-r border-slate-200/80">
                       <select
-                        value={r.pf.base}
-                        onChange={(e) => updateRowBase(r.id, 'pf', e.target.value as DeductionBase)}
-                        className="h-7 px-2 text-xs rounded border border-slate-300 bg-white font-semibold text-slate-700 hover:border-slate-400 focus:outline-none focus:ring-1 focus:ring-slate-800 cursor-pointer shadow-2xs"
+                        disabled={!canEdit}
+                        value={row.branch_id ? String(row.branch_id) : ''}
+                        onChange={(e) => {
+                          const bid = e.target.value ? Number(e.target.value) : null
+                          const bObj = branches.find((b) => b.id === bid)
+                          const label = bObj ? bObj.name : row.branch_state
+                          void saveRowUpdate(row, { branch_id: bid, branch_state: label })
+                        }}
+                        className="h-9 px-3 border border-slate-300 rounded-[6px] bg-white text-[13px] font-medium text-slate-800 min-w-[190px] disabled:bg-slate-100"
                       >
-                        <option value="Gross">Gross</option>
-                        <option value="Net">Net</option>
-                        <option value="Basic">Basic</option>
+                        {!row.branch_id && <option value="">{row.branch_state}</option>}
+                        {branches.map((b) => (
+                          <option key={b.id} value={String(b.id)}>
+                            {b.name}
+                          </option>
+                        ))}
                       </select>
-                    </div>
-                  </td>
-
-                  {/* ESIC: (__% x dropdown(gross / net)) */}
-                  <td className="py-3.5 px-3 border-r border-slate-100">
-                    <div className="flex items-center justify-center gap-1.5">
-                      <div className="relative flex items-center">
+                    </td>
+                    <td className="py-2.5 px-4 border-r border-slate-200/80">
+                      <div className="flex items-center gap-1.5">
                         <input
                           type="number"
                           step="0.05"
-                          min="0"
-                          max="100"
-                          value={r.esic.rate}
-                          onChange={(e) => updateRowRate(r.id, 'esic', parseFloat(e.target.value) || 0)}
-                          className="w-14 h-7 text-center rounded border border-slate-300 bg-white font-mono text-xs font-bold text-slate-800 focus:outline-none focus:ring-1 focus:ring-slate-800 pr-3.5 shadow-2xs"
+                          disabled={!canEdit}
+                          value={row.pf.rate}
+                          onChange={(e) =>
+                            void saveRowUpdate(row, {
+                              pf: { ...row.pf, rate: Number(e.target.value) },
+                            })
+                          }
+                          className="w-16 h-9 px-2 border border-slate-300 rounded-[6px] text-[13px] text-right disabled:bg-slate-100"
                         />
-                        <span className="absolute right-1 text-[10px] text-slate-400 font-bold pointer-events-none">%</span>
+                        <span className="text-slate-400 text-[12px]">% ×</span>
+                        <select
+                          disabled={!canEdit}
+                          value={row.pf.base}
+                          onChange={(e) =>
+                            void saveRowUpdate(row, {
+                              pf: { ...row.pf, base: e.target.value as DeductionBase },
+                            })
+                          }
+                          className="h-9 px-2 border border-slate-300 rounded-[6px] bg-white text-[13px] disabled:bg-slate-100"
+                        >
+                          <option value="Gross">Gross</option>
+                          <option value="Basic">Basic</option>
+                          <option value="Net">Net</option>
+                        </select>
                       </div>
-                      <span className="text-slate-400 font-semibold text-xs">×</span>
-                      <select
-                        value={r.esic.base}
-                        onChange={(e) => updateRowBase(r.id, 'esic', e.target.value as DeductionBase)}
-                        className="h-7 px-2 text-xs rounded border border-slate-300 bg-white font-semibold text-slate-700 hover:border-slate-400 focus:outline-none focus:ring-1 focus:ring-slate-800 cursor-pointer shadow-2xs"
-                      >
-                        <option value="Gross">Gross</option>
-                        <option value="Net">Net</option>
-                        <option value="Basic">Basic</option>
-                      </select>
-                    </div>
-                  </td>
-
-                  {/* PT: (greater than/less than/equal to - 7500 - __% - for - male/female) */}
-                  <td className="py-3.5 px-3 border-r border-slate-100">
-                    <div className="flex items-center justify-center gap-1.5 flex-nowrap">
-                      <select
-                        value={r.pt.operator}
-                        onChange={(e) => updateRowPt(r.id, { operator: e.target.value as PtOperator })}
-                        className="h-7 px-1.5 text-[11px] rounded border border-slate-300 bg-white font-semibold text-slate-700 hover:border-slate-400 focus:outline-none focus:ring-1 focus:ring-slate-800 cursor-pointer shadow-2xs"
-                      >
-                        <option value="Greater than">Greater than</option>
-                        <option value="Less than">Less than</option>
-                        <option value="Equal to">Equal to</option>
-                      </select>
-
-                      <input
-                        type="number"
-                        min="0"
-                        value={r.pt.threshold}
-                        onChange={(e) => updateRowPt(r.id, { threshold: parseInt(e.target.value, 10) || 0 })}
-                        className="w-16 h-7 px-1.5 text-center rounded border border-slate-300 bg-white font-mono text-xs font-bold text-slate-800 focus:outline-none focus:ring-1 focus:ring-slate-800 shadow-2xs"
-                      />
-
-                      <div className="relative flex items-center">
+                    </td>
+                    <td className="py-2.5 px-4 border-r border-slate-200/80">
+                      <div className="flex items-center gap-1.5">
                         <input
                           type="number"
-                          step="0.1"
-                          min="0"
-                          max="100"
-                          value={r.pt.rate}
-                          onChange={(e) => updateRowPt(r.id, { rate: parseFloat(e.target.value) || 0 })}
-                          className="w-14 h-7 text-center rounded border border-slate-300 bg-white font-mono text-xs font-bold text-slate-800 focus:outline-none focus:ring-1 focus:ring-slate-800 pr-3.5 shadow-2xs"
+                          step="0.05"
+                          disabled={!canEdit}
+                          value={row.esic.rate}
+                          onChange={(e) =>
+                            void saveRowUpdate(row, {
+                              esic: { ...row.esic, rate: Number(e.target.value) },
+                            })
+                          }
+                          className="w-16 h-9 px-2 border border-slate-300 rounded-[6px] text-[13px] text-right disabled:bg-slate-100"
                         />
-                        <span className="absolute right-1 text-[10px] text-slate-400 font-bold pointer-events-none">%</span>
+                        <span className="text-slate-400 text-[12px]">% ×</span>
+                        <select
+                          disabled={!canEdit}
+                          value={row.esic.base}
+                          onChange={(e) =>
+                            void saveRowUpdate(row, {
+                              esic: { ...row.esic, base: e.target.value as DeductionBase },
+                            })
+                          }
+                          className="h-9 px-2 border border-slate-300 rounded-[6px] bg-white text-[13px] disabled:bg-slate-100"
+                        >
+                          <option value="Gross">Gross</option>
+                          <option value="Basic">Basic</option>
+                          <option value="Net">Net</option>
+                        </select>
                       </div>
-
-                      <span className="text-[11px] font-medium text-slate-500">for</span>
-
-                      <select
-                        value={r.pt.gender}
-                        onChange={(e) => updateRowPt(r.id, { gender: e.target.value as PtGender })}
-                        className="h-7 px-1.5 text-[11px] rounded border border-slate-300 bg-white font-semibold text-slate-700 hover:border-slate-400 focus:outline-none focus:ring-1 focus:ring-slate-800 cursor-pointer shadow-2xs"
-                      >
-                        <option value="Male">Male</option>
-                        <option value="Female">Female</option>
-                      </select>
-                    </div>
-                  </td>
-
-                  {/* Dynamic Custom Column Cells */}
-                  {customColumns.map((col) => {
-                    const cellVal = r.customCols[col.id] || {
-                      rate: col.defaultRate,
-                      base: col.defaultBase,
-                    }
-                    return (
-                      <td
-                        key={col.id}
-                        className="py-3.5 px-3 bg-blue-50/10 border-r border-slate-100"
-                      >
-                        <div className="flex items-center justify-center gap-1.5">
-                          <div className="relative flex items-center">
+                    </td>
+                    <td className="py-2.5 px-4 border-r border-slate-200/80">
+                      <div className="flex items-center gap-1.5">
+                        <select
+                          disabled={!canEdit}
+                          value={row.pt.operator}
+                          onChange={(e) =>
+                            void saveRowUpdate(row, {
+                              pt: { ...row.pt, operator: e.target.value as PtOperator },
+                            })
+                          }
+                          className="h-9 px-2 border border-slate-300 rounded-[6px] bg-white text-[13px] disabled:bg-slate-100"
+                        >
+                          <option value="Greater than">Greater than</option>
+                          <option value="Less than">Less than</option>
+                          <option value="Equal to">Equal to</option>
+                        </select>
+                        <input
+                          type="number"
+                          disabled={!canEdit}
+                          value={row.pt.threshold}
+                          onChange={(e) =>
+                            void saveRowUpdate(row, {
+                              pt: { ...row.pt, threshold: Number(e.target.value) },
+                            })
+                          }
+                          className="w-20 h-9 px-2 border border-slate-300 rounded-[6px] text-[13px] text-right disabled:bg-slate-100"
+                        />
+                        <input
+                          type="number"
+                          step="0.5"
+                          disabled={!canEdit}
+                          value={row.pt.rate}
+                          onChange={(e) =>
+                            void saveRowUpdate(row, {
+                              pt: { ...row.pt, rate: Number(e.target.value) },
+                            })
+                          }
+                          className="w-14 h-9 px-2 border border-slate-300 rounded-[6px] text-[13px] text-right disabled:bg-slate-100"
+                        />
+                        <span className="text-slate-400 text-[12px]">% for</span>
+                        <select
+                          disabled={!canEdit}
+                          value={row.pt.gender}
+                          onChange={(e) =>
+                            void saveRowUpdate(row, {
+                              pt: { ...row.pt, gender: e.target.value as PtGender },
+                            })
+                          }
+                          className="h-9 px-2 border border-slate-300 rounded-[6px] bg-white text-[13px] disabled:bg-slate-100"
+                        >
+                          <option value="Male">Male</option>
+                          <option value="Female">Female</option>
+                        </select>
+                      </div>
+                    </td>
+                    {customColumns.map((col) => {
+                      const cell = row.custom_cols?.[col.id] || {
+                        rate: col.defaultRate,
+                        base: col.defaultBase,
+                      }
+                      return (
+                        <td key={col.id} className="py-2.5 px-4 border-r border-slate-200/80">
+                          <div className="flex items-center gap-1.5">
                             <input
                               type="number"
-                              step="0.05"
-                              min="0"
-                              max="100"
-                              value={cellVal.rate}
+                              step="0.1"
+                              disabled={!canEdit}
+                              value={cell.rate}
                               onChange={(e) =>
-                                updateRowCustomRate(
-                                  r.id,
-                                  col.id,
-                                  parseFloat(e.target.value) || 0
-                                )
+                                void saveRowUpdate(row, {
+                                  custom_cols: {
+                                    ...row.custom_cols,
+                                    [col.id]: { ...cell, rate: Number(e.target.value) },
+                                  },
+                                })
                               }
-                              className="w-14 h-7 text-center rounded border border-slate-300 bg-white font-mono text-xs font-bold text-slate-800 focus:outline-none focus:ring-1 focus:ring-slate-800 pr-3.5 shadow-2xs"
+                              className="w-16 h-9 px-2 border border-slate-300 rounded-[6px] text-[13px] text-right disabled:bg-slate-100"
                             />
-                            <span className="absolute right-1 text-[10px] text-slate-400 font-bold pointer-events-none">%</span>
+                            <span className="text-slate-400 text-[12px]">% ×</span>
+                            <select
+                              disabled={!canEdit}
+                              value={cell.base}
+                              onChange={(e) =>
+                                void saveRowUpdate(row, {
+                                  custom_cols: {
+                                    ...row.custom_cols,
+                                    [col.id]: { ...cell, base: e.target.value as DeductionBase },
+                                  },
+                                })
+                              }
+                              className="h-9 px-2 border border-slate-300 rounded-[6px] bg-white text-[13px] disabled:bg-slate-100"
+                            >
+                              <option value="Gross">Gross</option>
+                              <option value="Basic">Basic</option>
+                              <option value="Net">Net</option>
+                            </select>
                           </div>
-                          <span className="text-slate-400 font-semibold text-xs">×</span>
-                          <select
-                            value={cellVal.base}
-                            onChange={(e) =>
-                              updateRowCustomBase(
-                                r.id,
-                                col.id,
-                                e.target.value as DeductionBase
-                              )
-                            }
-                            className="h-7 px-2 text-xs rounded border border-slate-300 bg-white font-semibold text-slate-700 hover:border-slate-400 focus:outline-none focus:ring-1 focus:ring-slate-800 cursor-pointer shadow-2xs"
-                          >
-                            <option value="Gross">Gross</option>
-                            <option value="Net">Net</option>
-                            <option value="Basic">Basic</option>
-                          </select>
-                        </div>
+                        </td>
+                      )
+                    })}
+                    {canEdit && (
+                      <td className="py-2.5 px-4 text-center">
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteRow(row)}
+                          title="Delete rule"
+                          className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-[6px] cursor-pointer"
+                        >
+                          <span className="material-symbols-outlined text-[16px]">delete</span>
+                        </button>
                       </td>
-                    )
-                  })}
-
-                  {/* Action Column: Delete Row */}
-                  <td className="py-3 px-3 text-center">
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteRow(r.id)}
-                      title="Remove state rule"
-                      className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
-                    >
-                      <span className="material-symbols-outlined text-[16px]">delete</span>
-                    </button>
-                  </td>
-                </tr>
-              ))}
+                    )}
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
+        </div>
 
-          {/* Table Footer: Total State Rules + Add State / Branch Row */}
-          <div className="px-5 py-3 border-t border-slate-200 bg-white flex items-center justify-between text-xs text-slate-600">
-            <span className="font-semibold select-none">
-              Total State Configurations: {filteredRows.length}
-            </span>
-
+        <div className="shrink-0 bg-white border-t border-slate-200 px-4 sm:px-6 py-2.5 flex items-center justify-between text-[12px] text-slate-600">
+          <span>
+            Total State Configurations: <strong className="text-slate-900">{filteredRows.length}</strong>
+          </span>
+          {canEdit && (
             <button
               type="button"
-              onClick={handleAddNewRow}
-              className="text-xs text-rose-600 hover:text-rose-700 font-semibold flex items-center gap-1 cursor-pointer"
+              onClick={() => void handleAddBranchRow()}
+              className="text-[#e11d48] hover:text-[#be123c] font-semibold flex items-center gap-1 cursor-pointer"
             >
-              <span className="material-symbols-outlined text-[15px]">add</span>
+              <span className="material-symbols-outlined text-[16px]">add</span>
               <span>Add New Branch/State</span>
             </button>
-          </div>
+          )}
         </div>
       </div>
+
+      {showAddColModal && (
+        <div className="fixed inset-0 bg-slate-900/40 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-[8px] border border-slate-200 shadow-xl w-full max-w-sm overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+              <h3 className="text-[15px] font-semibold text-slate-900">Add Statutory Column</h3>
+              <button
+                type="button"
+                onClick={() => setShowAddColModal(false)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[20px]">close</span>
+              </button>
+            </div>
+            <form onSubmit={handleAddCustomColumn} className="p-5 space-y-3.5 text-[13px]">
+              <div>
+                <label className="block text-[12px] font-medium text-slate-600 mb-1">Column Title</label>
+                <input
+                  type="text"
+                  required
+                  value={newColTitle}
+                  onChange={(e) => setNewColTitle(e.target.value)}
+                  placeholder="e.g. LWF (Labour Welfare)"
+                  className="w-full h-9 px-3 border border-slate-300 rounded-[6px] text-[13px]"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[12px] font-medium text-slate-600 mb-1">Default %</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={newColRate}
+                    onChange={(e) => setNewColRate(Number(e.target.value))}
+                    className="w-full h-9 px-3 border border-slate-300 rounded-[6px] text-[13px]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[12px] font-medium text-slate-600 mb-1">Base</label>
+                  <select
+                    value={newColBase}
+                    onChange={(e) => setNewColBase(e.target.value as DeductionBase)}
+                    className="w-full h-9 px-3 border border-slate-300 rounded-[6px] bg-white text-[13px]"
+                  >
+                    <option value="Gross">Gross</option>
+                    <option value="Basic">Basic</option>
+                    <option value="Net">Net</option>
+                  </select>
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAddColModal(false)}
+                  className="h-9 px-4 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-[6px] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="h-9 px-4 text-[13px] font-semibold text-white bg-[#e11d48] hover:bg-[#be123c] rounded-[6px] cursor-pointer"
+                >
+                  Add Column
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

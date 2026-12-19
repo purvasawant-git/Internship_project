@@ -3,6 +3,7 @@ import { apiClient } from '../api/client'
 import { useAuth } from '../auth/AuthContext'
 import { can } from '../auth/rbac'
 import { useToast } from '../components/common/Toast'
+import { PageTopBar } from '../components/common/PageChrome'
 
 export default function AdminToolsLeavePage() {
   const { user } = useAuth()
@@ -59,17 +60,8 @@ export default function AdminToolsLeavePage() {
   }
 
   return (
-    <div className="flex-1 flex flex-col min-h-[calc(100vh-3.75rem)] bg-slate-50 font-sans">
-      {/* Top Bar */}
-      <div className="shrink-0 bg-white border-b border-slate-200 px-3 sm:px-6 py-2.5 shadow-2xs">
-        <div className="flex items-center gap-1.5 text-xs select-none">
-          <span className="font-medium text-slate-500">Chauffeur Management</span>
-          <span className="text-slate-300">/</span>
-          <span className="font-medium text-slate-500">Admin Tools</span>
-          <span className="text-slate-300">/</span>
-          <span className="font-bold text-slate-900">Leave</span>
-        </div>
-      </div>
+    <div className="flex-1 flex flex-col min-h-[calc(100vh-3.75rem)] bg-slate-50 font-['Inter',sans-serif]">
+      <PageTopBar breadcrumbs={['Chauffeur Management', 'Admin Tools', 'Leave']} />
 
       {/* Single Global Setting Form */}
       <div className="p-4 sm:p-6">
@@ -103,7 +95,7 @@ export default function AdminToolsLeavePage() {
               type="submit"
               disabled={loading || saving || !canEdit}
               title="Save global monthly leave grant policy"
-              className="h-8 px-4 text-xs font-semibold text-white bg-[#c8102e] hover:bg-[#a60d26] disabled:opacity-60 rounded-lg shadow-2xs transition-colors cursor-pointer"
+              className="h-9 px-4 text-[13px] font-semibold text-white bg-[#c8102e] hover:bg-[#a60d26] disabled:opacity-60 rounded-[6px] transition-colors cursor-pointer"
             >
               {saving ? 'Saving...' : 'Save'}
             </button>

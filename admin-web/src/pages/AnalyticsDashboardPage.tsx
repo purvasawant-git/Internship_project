@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { apiClient } from '../api/client'
+import { MonthPicker } from '../components/common/UnifiedCalendars'
 import { PAYROLL_BRANCHES } from '../data/payrollData'
 import {
   DASHBOARD_AGE_DATA as ageData,
@@ -57,33 +58,22 @@ export default function AnalyticsDashboardPage() {
           </div>
 
           {/* Month & Year Selectors */}
-          <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs shadow-2xs">
-            <select
-              value={selectedMonth}
-              onChange={(e) => setSelectedMonth(e.target.value)}
-              className="bg-transparent font-medium text-slate-800 outline-none cursor-pointer"
-            >
-              {[
-                'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-                'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-              ].map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))}
-            </select>
-            <span className="text-slate-300">|</span>
-            <select
-              value={selectedYear}
-              onChange={(e) => setSelectedYear(e.target.value)}
-              className="bg-transparent font-medium text-slate-800 outline-none cursor-pointer"
-            >
-              {['2024', '2025', '2026', '2027', '2028'].map((y) => (
-                <option key={y} value={y}>
-                  {y}
-                </option>
-              ))}
-            </select>
+          <div className="w-44">
+            <MonthPicker
+              value={`${selectedYear}-${String(
+                ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].indexOf(
+                  selectedMonth
+                ) + 1
+              ).padStart(2, '0')}`}
+              onChange={(ym) => {
+                const [y, m] = ym.split('-')
+                const shortMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+                const idx = Number(m) - 1
+                if (y) setSelectedYear(y)
+                if (idx >= 0 && idx < 12) setSelectedMonth(shortMonths[idx])
+              }}
+              align="right"
+            />
           </div>
 
           {/* Screenshot Match Toggle (Toggle between Live Dummy & "No data" screenshot placeholder) */}

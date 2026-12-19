@@ -4,6 +4,7 @@ import { useToast } from '../components/common/Toast'
 import { DriverProfileModal } from '../components/masters/DriverProfileModal'
 import { AddDriverModal } from '../components/masters/AddDriverModal'
 import { TablePagination } from '../components/common/TablePagination'
+import { PageTopBar, PageFilterBar } from '../components/common/PageChrome'
 import { useAuth } from '../auth/AuthContext'
 import { can, getEffectiveBranches, getAllowedBranchIds } from '../auth/rbac'
 
@@ -208,27 +209,26 @@ export default function DriversRegistry() {
   }
 
   return (
-    <div className="flex-1 flex flex-col min-h-[calc(100vh-4rem)] bg-slate-50">
-      {/* ── Top Controls / Filters Bar (Full Width, matching Operations page) ─── */}
-      <div className="bg-white border-b border-slate-200 px-4 sm:px-6 pt-3 pb-4 flex flex-col gap-3 relative z-20">
-        {/* Top Header Row: Title & Action Buttons */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-2">
-          <div className="flex items-center gap-2.5">
-            <span className="text-xs font-semibold text-slate-800">Drivers Registry</span>
-            <span className="text-[11px] bg-slate-100 text-slate-600 px-2 py-0.5 rounded-full font-medium">
-              {total} total drivers
-            </span>
-          </div>
-
-          <div className="flex items-center gap-2.5 self-end sm:self-auto">
-            {/* Export Button (Hidden if !can(user, 'export', 'drivers')) */}
+    <div className="flex-1 flex flex-col min-h-[calc(100vh-4rem)] bg-white font-['Inter',sans-serif]">
+      <PageTopBar
+        breadcrumbs={['Master', 'Drivers Registry']}
+        countText={
+          <>
+            <strong className="text-slate-800">{total}</strong> total drivers
+          </>
+        }
+        onRefresh={fetchDrivers}
+        refreshing={loading}
+        refreshTitle="Refresh driver list"
+        actions={
+          <>
             {canExportDrivers && (
               <button
                 type="button"
                 onClick={handleExport}
                 disabled={isExporting || loading}
                 title="Export drivers list to CSV"
-                className="px-3 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 disabled:opacity-60 border border-slate-200 rounded-lg shadow-2xs transition-colors flex items-center gap-1.5 cursor-pointer"
+                className="h-9 px-3.5 text-[13px] font-medium text-slate-700 bg-white hover:bg-slate-50 disabled:opacity-60 border border-slate-300 rounded-[6px] transition-colors flex items-center gap-1.5 cursor-pointer"
               >
                 <span className={`material-symbols-outlined text-[16px] ${isExporting ? 'animate-spin' : ''}`}>
                   {isExporting ? 'progress_activity' : 'download'}
@@ -236,108 +236,71 @@ export default function DriversRegistry() {
                 <span>{isExporting ? 'Exporting...' : 'Export'}</span>
               </button>
             )}
-
-            {/* Refresh Button */}
-            <button
-              type="button"
-              onClick={fetchDrivers}
-              disabled={loading}
-              title="Refresh driver list"
-              className="p-2 text-slate-600 hover:text-slate-900 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg shadow-2xs transition-colors flex items-center justify-center cursor-pointer"
-            >
-              <span className={`material-symbols-outlined text-[18px] ${loading ? 'animate-spin' : ''}`}>
-                refresh
-              </span>
-            </button>
-
-            {/* Add Driver Button in Red Autoriders Style */}
             {canCreateDriver && (
               <button
                 type="button"
                 onClick={() => setShowAddModal(true)}
-                className="px-5 py-2 text-xs font-semibold text-white bg-[#bb0017] hover:bg-[#a00014] rounded-lg shadow-xs transition-all flex items-center gap-1.5 cursor-pointer"
+                className="h-9 px-4 text-[13px] font-semibold text-white bg-[#bb0017] hover:bg-[#a00014] rounded-[6px] transition-colors flex items-center gap-1.5 cursor-pointer"
               >
                 <span className="material-symbols-outlined text-[16px]">add</span>
                 <span>Add Driver</span>
               </button>
             )}
-          </div>
-        </div>
+          </>
+        }
+      />
 
-        {/* Second Row: Soft Rounded Inputs */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-center pt-1">
-          {/* Search Input Form */}
-          <form onSubmit={handleSearchSubmit} className="lg:col-span-5 relative">
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search driver name, mobile, DL number..."
-              className="w-full px-4 py-2.5 text-xs bg-slate-100/70 hover:bg-slate-100 border border-transparent rounded-xl focus:outline-none focus:ring-1 focus:ring-slate-800 focus:bg-white text-slate-900 placeholder:text-slate-400 transition-colors"
-            />
-            {search && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSearch('')
-                  setPage(1)
-                }}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5 cursor-pointer"
-              >
-                <span className="material-symbols-outlined text-[16px]">close</span>
-              </button>
+      <PageFilterBar
+        search={search}
+        onSearchChange={(val) => {
+          setSearch(val)
+          if (!val) setPage(1)
+        }}
+        searchPlaceholder="Search driver name, mobile, DL number..."
+      >
+        <div className="relative min-w-[180px]">
+          <select
+            value={isSingleBranchLocked ? String(allowedBranchIds[0]) : selectedBranchId}
+            disabled={isSingleBranchLocked}
+            onChange={(e) => {
+              setSelectedBranchId(e.target.value)
+              setPage(1)
+            }}
+            className={`w-full h-9 px-3 bg-white border border-slate-300 rounded-[6px] text-[13px] text-slate-800 focus:outline-none focus:border-rose-500 ${
+              isSingleBranchLocked ? 'bg-slate-100 text-slate-600 cursor-not-allowed pr-8' : 'cursor-pointer'
+            }`}
+          >
+            {allowedBranchIds === null && (
+              <option value="all">All branches (Nationwide)</option>
             )}
-          </form>
-
-          {/* Status Dropdown Filter */}
-          <div className="lg:col-span-3 relative">
-            <select
-              value={filterStatus}
-              onChange={(e) => {
-                setFilterStatus(e.target.value as 'all' | 'active' | 'inactive')
-                setPage(1)
-              }}
-              className="w-full px-4 pr-9 py-2.5 text-xs rounded-xl focus:outline-none text-slate-800 appearance-none transition-colors border border-transparent bg-slate-100/70 hover:bg-slate-100 cursor-pointer focus:ring-1 focus:ring-slate-800 focus:bg-white font-medium"
-            >
-              <option value="active">Active Drivers</option>
-              <option value="inactive">Inactive Drivers</option>
-              <option value="all">All Drivers</option>
-            </select>
-            <span className="material-symbols-outlined absolute right-3 top-1/2 -translate-y-1/2 text-[18px] text-slate-400 pointer-events-none">
-              expand_more
+            {effectiveBranches.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name}
+              </option>
+            ))}
+          </select>
+          {isSingleBranchLocked && (
+            <span className="material-symbols-outlined text-[14px] text-slate-400 absolute right-7 top-1/2 -translate-y-1/2 pointer-events-none">
+              lock
             </span>
-          </div>
-
-          {/* Branch Filter */}
-          <div className="lg:col-span-4 relative">
-            <select
-              value={isSingleBranchLocked ? String(allowedBranchIds[0]) : selectedBranchId}
-              disabled={isSingleBranchLocked}
-              onChange={(e) => {
-                setSelectedBranchId(e.target.value)
-                setPage(1)
-              }}
-              className={`w-full px-4 pr-9 py-2.5 text-xs rounded-xl focus:outline-none text-slate-800 appearance-none transition-colors border border-transparent ${
-                isSingleBranchLocked
-                  ? 'bg-slate-100/90 cursor-not-allowed opacity-90 font-medium'
-                  : 'bg-slate-100/70 hover:bg-slate-100 cursor-pointer focus:ring-1 focus:ring-slate-800 focus:bg-white'
-              }`}
-            >
-              {allowedBranchIds === null && (
-                <option value="all">All branches (Nationwide)</option>
-              )}
-              {effectiveBranches.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
-            <span className="material-symbols-outlined absolute right-3 top-1/2 -translate-y-1/2 text-[18px] text-slate-400 pointer-events-none">
-              {isSingleBranchLocked ? 'lock' : 'expand_more'}
-            </span>
-          </div>
+          )}
         </div>
-      </div>
+
+        <select
+          value={filterStatus}
+          onChange={(e) => {
+            setFilterStatus(e.target.value as 'all' | 'active' | 'inactive')
+            setPage(1)
+          }}
+          className="h-9 px-3 bg-white border border-slate-300 rounded-[6px] text-[13px] text-slate-800 focus:outline-none focus:border-rose-500 cursor-pointer min-w-[160px]"
+        >
+          <option value="active">Active Drivers</option>
+          <option value="inactive">Inactive Drivers</option>
+          <option value="all">All Drivers</option>
+        </select>
+
+        <form onSubmit={handleSearchSubmit} className="hidden" />
+      </PageFilterBar>
 
       {/* ── Driver Table Container (Full Width Edge to Edge) ─── */}
       <div className="flex-1 flex flex-col bg-white min-h-[460px]">

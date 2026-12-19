@@ -5,6 +5,8 @@ import { apiClient } from '../../api/client'
 import { useToast } from '../common/Toast'
 import { useAuth } from '../../auth/AuthContext'
 import { can, getEffectiveBranches, getAllowedBranchIds } from '../../auth/rbac'
+import { PageTopBar } from '../common/PageChrome'
+import { DatePicker } from '../common/UnifiedCalendars'
 
 interface FiltersBarProps {
   dateFrom: string
@@ -245,76 +247,60 @@ export function FiltersBar({
   }
 
   return (
-    <div className="bg-white border-b border-slate-200 px-3 sm:px-6 py-2 sm:py-2.5 flex flex-col gap-2 relative z-20 shadow-2xs">
-      {/* Top Header Row: Breadcrumbs on Left & Actions on Right (Unified Sleek Row) */}
-      <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-1.5">
-        {/* Breadcrumb Path Navigation */}
-        <div className="flex items-center gap-1.5 text-xs select-none">
-          <span className="font-medium text-slate-500">Duties</span>
-          <span className="text-slate-300">/</span>
-          <span className="font-bold text-slate-900">Shifts</span>
-        </div>
+    <div className="bg-white flex flex-col relative z-20 font-['Inter',sans-serif]">
+      <PageTopBar
+        breadcrumbs={['Duties', 'Shifts']}
+        onRefresh={onRefresh}
+        refreshing={isFetching}
+        refreshTitle="Refresh shifts data"
+        actions={
+          <>
+            {canExport && (
+              <button
+                type="button"
+                onClick={handleExport}
+                disabled={exporting}
+                title="Download formatted attendance report with current filters and date range"
+                className="h-9 px-3.5 text-[13px] font-medium text-slate-700 bg-white hover:bg-slate-50 disabled:opacity-60 border border-slate-300 rounded-[6px] transition-colors flex items-center gap-1.5 cursor-pointer shrink-0"
+              >
+                <span className={`material-symbols-outlined text-[16px] ${exporting ? 'animate-spin' : ''}`}>
+                  {exporting ? 'progress_activity' : 'download'}
+                </span>
+                <span>{exporting ? 'Exporting...' : 'Export'}</span>
+              </button>
+            )}
 
-        {/* Actions: Export + Expand All + Refresh */}
-        <div className="flex items-center gap-2 shrink-0">
-          {canExport && (
-            <button
-              type="button"
-              onClick={handleExport}
-              disabled={exporting}
-              title="Download formatted attendance report with current filters and date range"
-              className="h-7.5 px-2.5 py-1 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 disabled:opacity-60 border border-slate-200 rounded-lg shadow-2xs transition-colors flex items-center gap-1.5 cursor-pointer shrink-0"
-            >
-              <span className={`material-symbols-outlined text-[15px] ${exporting ? 'animate-spin' : ''}`}>
-                {exporting ? 'progress_activity' : 'download'}
-              </span>
-              <span>{exporting ? 'Exporting...' : 'Export'}</span>
-            </button>
-          )}
-
-          {/* Expand / Collapse All Button */}
-          {onToggleExpandAll && (
-            <button
-              type="button"
-              onClick={onToggleExpandAll}
-              title={isAllExpanded ? 'Collapse all rows' : 'Expand all rows'}
-              className="h-7.5 px-2.5 py-1 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg shadow-2xs transition-colors flex items-center gap-1.5 cursor-pointer shrink-0"
-            >
-              <span className="material-symbols-outlined text-[16px] text-slate-600">
-                {isAllExpanded ? 'unfold_less' : 'unfold_more'}
-              </span>
-              <span>{isAllExpanded ? 'Collapse All' : 'Expand All'}</span>
-            </button>
-          )}
-
-          {/* Refresh Button */}
-          {onRefresh && (
-            <button
-              type="button"
-              onClick={onRefresh}
-              disabled={isFetching}
-              title="Refresh shifts data"
-              className="h-7.5 w-7.5 p-1 text-slate-600 hover:text-slate-900 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg shadow-2xs transition-colors flex items-center justify-center cursor-pointer shrink-0"
-            >
-              <span className={`material-symbols-outlined text-[16px] ${isFetching ? 'animate-spin' : ''}`}>
-                refresh
-              </span>
-            </button>
-          )}
-        </div>
-      </div>
+            {onToggleExpandAll && (
+              <button
+                type="button"
+                onClick={onToggleExpandAll}
+                title={isAllExpanded ? 'Collapse all rows' : 'Expand all rows'}
+                className="h-9 px-3.5 text-[13px] font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-[6px] transition-colors flex items-center gap-1.5 cursor-pointer shrink-0"
+              >
+                <span className="material-symbols-outlined text-[16px] text-slate-600">
+                  {isAllExpanded ? 'unfold_less' : 'unfold_more'}
+                </span>
+                <span>{isAllExpanded ? 'Collapse All' : 'Expand All'}</span>
+              </button>
+            )}
+          </>
+        }
+      />
 
       {/* Bottom Filters Row: Compact and aligned in ONE row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-center">
+      <div className="bg-slate-50/70 border-b border-slate-200 px-3 sm:px-6 py-2.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-center">
         {/* Search Input: 4 cols */}
         <div className="lg:col-span-4 relative">
+          <span className="material-symbols-outlined text-[16px] text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none">
+            search
+          </span>
           <input
             type="text"
             value={localSearch}
             onChange={(e) => setLocalSearch(e.target.value)}
             placeholder="Search driver name, mobile, category, driver ID..."
             maxLength={50}
-            className="w-full px-3.5 py-1.5 h-8 text-xs bg-slate-100/70 hover:bg-slate-100 border border-transparent rounded-lg focus:outline-none focus:ring-1 focus:ring-slate-800 focus:bg-white text-slate-900 placeholder:text-slate-400 transition-colors"
+            className="w-full pl-9 pr-8 h-9 text-[13px] bg-white border border-slate-300 rounded-[6px] focus:outline-none focus:border-rose-500 text-slate-800 placeholder:text-slate-400 transition-colors"
           />
           {localSearch && (
             <button
@@ -335,7 +321,7 @@ export function FiltersBar({
             <select
               value={status}
               onChange={(e) => onFilterChange({ status: e.target.value, page: 1 })}
-              className="w-full px-3 pr-8 py-1.5 h-8 text-xs rounded-lg focus:outline-none text-slate-800 appearance-none transition-colors border border-transparent bg-slate-100/70 hover:bg-slate-100 cursor-pointer focus:ring-1 focus:ring-slate-800 focus:bg-white font-medium"
+              className="w-full px-3 pr-8 h-9 text-[13px] rounded-[6px] focus:outline-none focus:border-rose-500 text-slate-800 appearance-none transition-colors border border-slate-300 bg-white cursor-pointer"
             >
               <option value="all">All Shifts {counts?.all !== undefined ? `(${counts.all})` : ''}</option>
               <option value="open">On duty {counts?.open !== undefined ? `(${counts.open})` : ''}</option>
@@ -355,10 +341,10 @@ export function FiltersBar({
               value={isSingleBranchLocked ? String(allowedBranchIds[0]) : branchId}
               disabled={isSingleBranchLocked}
               onChange={(e) => onFilterChange({ branchId: e.target.value, page: 1 })}
-              className={`w-full px-3 pr-8 py-1.5 h-8 text-xs rounded-lg focus:outline-none text-slate-800 appearance-none transition-colors border border-transparent ${
+              className={`w-full px-3 pr-8 h-9 text-[13px] rounded-[6px] focus:outline-none focus:border-rose-500 text-slate-800 appearance-none transition-colors border border-slate-300 ${
                 isSingleBranchLocked
-                  ? 'bg-slate-100/90 cursor-not-allowed opacity-90 font-medium'
-                  : 'bg-slate-100/70 hover:bg-slate-100 cursor-pointer focus:ring-1 focus:ring-slate-800 focus:bg-white'
+                  ? 'bg-slate-100 text-slate-600 cursor-not-allowed'
+                  : 'bg-white cursor-pointer'
               }`}
             >
               {allowedBranchIds === null && (
@@ -441,22 +427,12 @@ export function FiltersBar({
 
                 <div className="grid grid-cols-2 gap-2">
                   <div className="flex flex-col gap-1">
-                    <label className="text-[10px] font-semibold text-slate-500">From</label>
-                    <input
-                      type="date"
-                      value={tempFrom}
-                      onChange={(e) => setTempFrom(e.target.value)}
-                      className="w-full px-2 py-1.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-slate-900 focus:bg-white text-slate-800"
-                    />
+                    <label className="text-[11px] font-medium text-slate-500">From</label>
+                    <DatePicker value={tempFrom} onChange={setTempFrom} />
                   </div>
                   <div className="flex flex-col gap-1">
-                    <label className="text-[10px] font-semibold text-slate-500">To</label>
-                    <input
-                      type="date"
-                      value={tempTo}
-                      onChange={(e) => setTempTo(e.target.value)}
-                      className="w-full px-2 py-1.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-slate-900 focus:bg-white text-slate-800"
-                    />
+                    <label className="text-[11px] font-medium text-slate-500">To</label>
+                    <DatePicker value={tempTo} onChange={setTempTo} align="right" />
                   </div>
                 </div>
 

@@ -23,12 +23,12 @@ export default function PayrollEmptyPage({
     <div className="flex-1 flex flex-col min-h-[calc(100vh-3.75rem)] bg-white">
       {/* ── Top Bar ── */}
       <div className="shrink-0 bg-white border-b border-slate-200 px-3 sm:px-6 py-2.5 shadow-2xs z-30 flex items-center justify-between">
-        <div className="flex items-center gap-1.5 text-xs select-none">
+        <div className="flex items-center gap-1.5 text-[13px] select-none">
           <span className="font-medium text-slate-500">Payroll</span>
           <span className="text-slate-300">/</span>
           <span className="font-medium text-slate-500">{subCategory}</span>
           <span className="text-slate-300">/</span>
-          <span className="font-bold text-slate-900">{title}</span>
+          <span className="font-semibold text-slate-900 text-[17px]">{title}</span>
         </div>
 
         <div className="flex items-center gap-2">

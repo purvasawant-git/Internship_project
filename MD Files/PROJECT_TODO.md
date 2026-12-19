@@ -42,3 +42,15 @@
 ### Nice to Have
 - [ ] **Rows-per-page options (`TablePagination.tsx:16`):** `pageSizeOptions` is `[15, 25, 50, 100]` (no `10` option). Confirm with product/UI if `15` is intended.
 - [ ] **Transfer Ownership E2E execution (`TransferOwnershipModal.tsx:59`):** Only Step 1 validation was tested in E2E; test `POST /v1/admin/admins/transfer-ownership` end-to-end on disposable staging.
+
+
+Commands to run on your other laptop (PowerShell)
+Pull latest code & migrations:
+powershell
+git pull origin main
+Apply migrations & seed dummy data (in backend/):
+powershell
+cd backend
+.\.venv\Scripts\python.exe manage.py migrate
+.\.venv\Scripts\python.exe manage.py seed_demo_data --seed 42
+(If you want a completely fresh reset on the other laptop instead, run .\.venv\Scripts\python.exe manage.py seed_demo_data --reset --seed 42.)

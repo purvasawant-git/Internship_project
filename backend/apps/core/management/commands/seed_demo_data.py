@@ -21,7 +21,7 @@ from apps.audit.models import AuditLog
 from apps.categories.models import RideCategory
 from apps.core.crypto import encrypt_sensitive_field
 from apps.core.models import OutboxAggregateType, OutboxEvent, OutboxStatus
-from apps.core.mongo import get_mongo_db
+from apps.core.mongo import get_mongo_db, is_mongo_available
 from apps.drivers.models import Driver, EmployeeProfile, EmploymentType
 from apps.chauffeur_management.leave.models import DriverLeave, LeaveDurationType, LeaveStatus
 from apps.payroll_inputs.models import (
@@ -29,6 +29,7 @@ from apps.payroll_inputs.models import (
     ArrearStatus,
     ClaimStatus,
     DriverLoan,
+    DriverSalaryPackage,
     ExpenseType,
     FinalSettlement,
     HoldStatus,
@@ -40,6 +41,8 @@ from apps.payroll_inputs.models import (
     PayrollGroup,
     ReimbursementClaim,
     SalaryHold,
+    TaxRegimeRule,
+    TaxRegimeSettings,
 )
 from apps.payroll_processing.models import (
     PaymentStatus,
@@ -562,6 +565,27 @@ class Command(BaseCommand):
 
         # Extra allowances, deductions, loans, claims, holds, arrears, settlements
         draft_run = runs[-1]
+        # Seed PostgreSQL DriverSalaryPackage & TaxRegimeRule/Settings idempotently
+        for idx, drv in enumerate(drivers):
+            DriverSalaryPackage.objects.get_or_create(
+                driver=drv,
+                defaults={
+                    "basic": Decimal(str(11500 + (idx % 5) * 500)),
+                    "hra": Decimal(str(2300 + (idx % 4) * 250)),
+                    "convenience": Decimal("1600.00"),
+                    "other_allowance": Decimal(str(5000 + (idx % 6) * 400)),
+                },
+            )
+        TaxRegimeSettings.objects.get_or_create(id=1)
+        for b in branches:
+            if not TaxRegimeRule.objects.filter(branch=b, is_active=True).exists():
+                label = f"{b.name} ({b.state})" if b.state else b.name
+                TaxRegimeRule.objects.create(
+                    branch=b,
+                    branch_state=label,
+                    pt_config={"operator": "Greater than", "threshold": 7500, "rate": 2.0, "gender": "Male"},
+                )
+
         for idx, drv in enumerate(drivers[:5]):
             PayrollExtraAllowance.objects.get_or_create(
                 run=draft_run, pay_month=draft_run.pay_month, driver=drv, allowance_code="BONUS",
@@ -648,6 +672,9 @@ class Command(BaseCommand):
                 )
 
     def _seed_mongo(self, drivers, branches, categories, att_records, super_admin, start_date, end_date, rng):
+        if not is_mongo_available():
+            self.stdout.write(self.style.WARNING("MongoDB unavailable; skipping Mongo seed."))
+            return
         mdb = get_mongo_db()
         if mdb["attendance_audits"].count_documents({}) == 0:
             audits = []

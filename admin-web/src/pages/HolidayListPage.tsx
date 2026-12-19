@@ -4,7 +4,9 @@ import { useAuth } from '../auth/AuthContext'
 import { useToast } from '../components/common/Toast'
 import { getTodayIst } from '../utils/dateUtils'
 import { useScopedBranchesAndCategories } from '../hooks/useScopedBranchesAndCategories'
-import { PageHelpBanner, ShowHelpButton } from '../components/common/PageHelpBanner'
+import { PageHelpBanner } from '../components/common/PageHelpBanner'
+import { PageTopBar } from '../components/common/PageChrome'
+import { DatePicker } from '../components/common/UnifiedCalendars'
 
 export interface HolidayItem {
   id: number
@@ -553,38 +555,15 @@ export default function HolidayListPage() {
   }
 
   return (
-    <div className="flex flex-col min-h-full bg-slate-50 font-sans">
-      {/* ── 1. Top Header Bar: Path String + Action Buttons (SAVE, EXPORT, LOGS, REFRESH) ── */}
-      <div className="px-4 sm:px-6 py-3 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-        {/* Breadcrumb Path with "/" separator */}
-        <div className="flex items-center gap-1.5 text-xs text-slate-500 font-medium select-none">
-          <span className="text-slate-400">Home</span>
-          <span className="text-slate-300">/</span>
-          <span className="text-slate-500">Chauffeur Management</span>
-          <span className="text-slate-300">/</span>
-          <span className="text-slate-500">Admin Tools</span>
-          <span className="text-slate-300">/</span>
-          <span className="text-slate-900 font-bold">Holiday List</span>
-        </div>
-
-        {/* Action Buttons: Refresh & Show Help */}
-        <div className="flex items-center gap-2">
-          {/* Refresh Icon Button */}
-          <button
-            type="button"
-            onClick={handleRefresh}
-            title="Refresh holiday data"
-            className={`h-9 w-9 flex items-center justify-center rounded-[6px] border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition-colors shadow-2xs cursor-pointer ${
-              isRefreshing ? 'animate-spin text-rose-600' : ''
-            }`}
-          >
-            <span className="material-symbols-outlined text-[17px]">refresh</span>
-          </button>
-
-          {/* Show Help Button */}
-          <ShowHelpButton isOpen={showHelp} onToggle={() => setShowHelp((prev) => !prev)} />
-        </div>
-      </div>
+    <div className="flex flex-col min-h-full bg-white font-['Inter',sans-serif]">
+      <PageTopBar
+        breadcrumbs={['Chauffeur Management', 'Admin Tools', 'Holiday List']}
+        onRefresh={handleRefresh}
+        refreshing={isRefreshing}
+        refreshTitle="Refresh holiday data"
+        showHelp={showHelp}
+        onToggleHelp={() => setShowHelp((prev) => !prev)}
+      />
 
       {/* ── Help / Description Banner (Toggled via 'Show Help') ── */}
       <PageHelpBanner isOpen={showHelp} onClose={() => setShowHelp(false)}>
@@ -1192,12 +1171,9 @@ export default function HolidayListPage() {
                     onChange={(e) => setModalHolidayName(e.target.value)}
                     className="sm:col-span-6 h-9 px-3 text-[13px] rounded-[6px] border border-slate-300 bg-white text-slate-800 focus:outline-none focus:ring-1 focus:ring-slate-800"
                   />
-                  <input
-                    type="date"
-                    value={modalHolidayDate}
-                    onChange={(e) => setModalHolidayDate(e.target.value)}
-                    className="sm:col-span-4 h-9 px-2.5 text-[13px] rounded-[6px] border border-slate-300 bg-white text-slate-800 focus:outline-none focus:ring-1 focus:ring-slate-800"
-                  />
+                  <div className="sm:col-span-4">
+                    <DatePicker value={modalHolidayDate} onChange={setModalHolidayDate} align="right" />
+                  </div>
                   <button
                     type="button"
                     onClick={handleAddToPendingList}

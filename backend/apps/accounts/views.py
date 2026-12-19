@@ -189,6 +189,9 @@ class BranchListCreateView(APIView):
         if not has_perm(request.user, "view_categories"):
             return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
         qs = Branch.objects.all().order_by("name")
+        is_active_param = request.query_params.get("is_active")
+        if is_active_param is not None:
+            qs = qs.filter(is_active=is_active_param.lower() == "true")
         allowed = get_allowed_branches(request.user)
         if allowed is not None:
             qs = qs.filter(id__in=allowed)

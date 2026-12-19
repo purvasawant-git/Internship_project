@@ -4,6 +4,7 @@ import { formatIstDate } from '../../utils/dateUtils'
 import { useAuth } from '../../auth/AuthContext'
 import { can } from '../../auth/rbac'
 import { parseCategoryWorkingHours } from './AddDriverModal'
+import { DatePicker } from '../common/UnifiedCalendars'
 
 interface BranchItem {
   id: number
@@ -441,12 +442,7 @@ export function DriverProfileModal({
                       <label className="text-[11px] font-semibold text-slate-700 uppercase tracking-wider">
                         DL Expiry Date
                       </label>
-                      <input
-                        type="date"
-                        value={editDlExpiry}
-                        onChange={(e) => setEditDlExpiry(e.target.value)}
-                        className="px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-slate-900 focus:bg-white"
-                      />
+                      <DatePicker value={editDlExpiry} onChange={setEditDlExpiry} placeholder="Select DL expiry" />
                     </div>
                   </div>
 
@@ -455,12 +451,7 @@ export function DriverProfileModal({
                       <label className="text-[11px] font-semibold text-slate-700 uppercase tracking-wider">
                         Date of Birth
                       </label>
-                      <input
-                        type="date"
-                        value={editDob}
-                        onChange={(e) => setEditDob(e.target.value)}
-                        className="px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-slate-900 focus:bg-white"
-                      />
+                      <DatePicker value={editDob} onChange={setEditDob} placeholder="Select DOB" />
                     </div>
                   </div>
 

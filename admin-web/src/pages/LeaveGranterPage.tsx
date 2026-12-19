@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react'
 import { useToast } from '../components/common/Toast'
-import { PageHelpBanner, ShowHelpButton } from '../components/common/PageHelpBanner'
+import { PageHelpBanner } from '../components/common/PageHelpBanner'
+import { PageTopBar } from '../components/common/PageChrome'
 
 export interface LeaveGrantRow {
   id: string
@@ -164,77 +165,41 @@ export default function LeaveGranterPage() {
   }
 
   return (
-    <div className="flex-1 flex flex-col min-h-[calc(100vh-3.75rem)] bg-slate-50">
-      {/* ── 1. Top Bar: Path String on Left + Actions on Right ── */}
-      <div className="shrink-0 bg-white border-b border-slate-200 px-3 sm:px-6 py-2.5 shadow-2xs z-30">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-1.5 text-xs select-none min-w-0">
-            <span className="font-medium text-slate-500">Chauffeur Management</span>
-            <span className="text-slate-300">/</span>
-            <span className="font-medium text-slate-500">Leave</span>
-            <span className="text-slate-300">/</span>
-            <span className="font-bold text-slate-900 truncate">Leave Granter</span>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleExport}
-              title="Export to Excel"
-              className="h-7.5 px-3 py-1 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg shadow-2xs transition-colors flex items-center gap-1.5 cursor-pointer"
-            >
-              <span className="material-symbols-outlined text-[15px]">download</span>
-              <span>Export</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleRefresh}
-              disabled={isRefreshing}
-              title="Refresh granter records"
-              className="h-7.5 w-7.5 p-1 text-slate-600 hover:text-slate-900 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg shadow-2xs transition-colors flex items-center justify-center cursor-pointer shrink-0"
-            >
-              <span className={`material-symbols-outlined text-[16px] ${isRefreshing ? 'animate-spin' : ''}`}>
-                refresh
-              </span>
-            </button>
-
-            <ShowHelpButton isOpen={showHelp} onToggle={() => setShowHelp((prev) => !prev)} />
-          </div>
-        </div>
-      </div>
+    <div className="flex-1 flex flex-col min-h-[calc(100vh-3.75rem)] bg-white font-['Inter',sans-serif]">
+      <PageTopBar
+        breadcrumbs={['Chauffeur Management', 'Leave', 'Leave Granter']}
+        onRefresh={handleRefresh}
+        refreshing={isRefreshing}
+        refreshTitle="Refresh granter records"
+        showHelp={showHelp}
+        onToggleHelp={() => setShowHelp((prev) => !prev)}
+        actions={
+          <button
+            type="button"
+            onClick={handleExport}
+            title="Export to Excel"
+            className="h-9 px-3.5 text-[13px] font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-[6px] transition-colors flex items-center gap-1.5 cursor-pointer"
+          >
+            <span className="material-symbols-outlined text-[16px]">download</span>
+            <span>Export</span>
+          </button>
+        }
+      />
 
       {/* ── Help / Description Banner (Toggled via 'Show Help') ── */}
       <PageHelpBanner isOpen={showHelp} onClose={() => setShowHelp(false)}>
         The <strong className="font-semibold text-slate-800">Leave Granter</strong> page facilitates batch allocation of periodic leave quotas (earned leaves, annual leaves, and special privileges) to eligible chauffeurs based on policy criteria and service tenure.
       </PageHelpBanner>
 
-      {/* ── 2. Top Right Period Bar (Image 2 Style) ── */}
-      <div className="bg-white border-b border-slate-200 px-3 sm:px-6 py-2 flex items-center justify-end z-20">
-        <div className="w-52">
-          <select
-            value={selectedPeriod}
-            onChange={(e) => setSelectedPeriod(e.target.value)}
-            className="w-full h-8 px-3 py-1 text-xs rounded-lg border border-slate-200 bg-white text-slate-700 font-medium focus:outline-none focus:ring-1 focus:ring-slate-800 cursor-pointer shadow-2xs"
-          >
-            {PERIOD_OPTIONS.map((p) => (
-              <option key={p} value={p}>
-                {p}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
-
-      {/* ── 3. Filters & Action Bar (Image 2: Grant Type: All | Leave Type: All | Employee: All | Grant Leave) ── */}
-      <div className="bg-white border-b border-slate-200 px-3 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 z-10 shadow-2xs">
+      {/* ── Filters & Action Bar (Calendar beside Grant Leave) ── */}
+      <div className="bg-slate-50/70 border-b border-slate-200 px-3 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 z-10">
         <div className="flex flex-wrap items-center gap-2.5">
           {/* Grant Type */}
           <div className="relative">
             <select
               value={selectedGrantType}
               onChange={(e) => setSelectedGrantType(e.target.value)}
-              className="h-8 pl-2.5 pr-7 text-xs rounded-lg border border-slate-200 bg-white text-slate-700 font-medium hover:border-slate-300 focus:outline-none focus:ring-1 focus:ring-slate-800 cursor-pointer shadow-2xs"
+              className="h-9 pl-3 pr-7 text-[13px] rounded-[6px] border border-slate-300 bg-white text-slate-800 hover:border-slate-400 focus:outline-none focus:border-rose-500 cursor-pointer"
             >
               {GRANT_TYPE_OPTIONS.map((g) => (
                 <option key={g} value={g}>
@@ -249,7 +214,7 @@ export default function LeaveGranterPage() {
             <select
               value={selectedLeaveType}
               onChange={(e) => setSelectedLeaveType(e.target.value)}
-              className="h-8 pl-2.5 pr-7 text-xs rounded-lg border border-slate-200 bg-white text-slate-700 font-medium hover:border-slate-300 focus:outline-none focus:ring-1 focus:ring-slate-800 cursor-pointer shadow-2xs"
+              className="h-9 pl-3 pr-7 text-[13px] rounded-[6px] border border-slate-300 bg-white text-slate-800 hover:border-slate-400 focus:outline-none focus:border-rose-500 cursor-pointer"
             >
               {LEAVE_TYPE_OPTIONS.map((l) => (
                 <option key={l} value={l}>
@@ -272,15 +237,30 @@ export default function LeaveGranterPage() {
           </div>
         </div>
 
-        {/* Grant Leave Button (Matching Image 2 on Right) */}
-        <button
-          type="button"
-          onClick={() => setShowGrantModal(true)}
-          title="Grant leave credits to selected chauffeurs in bulk"
-          className="h-8 px-4 py-1 text-xs font-semibold rounded-lg border border-blue-600 text-blue-600 hover:bg-blue-50 transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs"
-        >
-          <span>Grant Leave</span>
-        </button>
+        {/* Calendar / Period beside Grant Leave */}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="w-52">
+            <select
+              value={selectedPeriod}
+              onChange={(e) => setSelectedPeriod(e.target.value)}
+              className="w-full h-9 px-3 text-[13px] rounded-[6px] border border-slate-300 bg-white text-slate-800 font-medium focus:outline-none focus:border-rose-500 cursor-pointer"
+            >
+              {PERIOD_OPTIONS.map((p) => (
+                <option key={p} value={p}>
+                  {p}
+                </option>
+              ))}
+            </select>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowGrantModal(true)}
+            title="Grant leave credits to selected chauffeurs in bulk"
+            className="h-9 px-4 text-[13px] font-semibold rounded-[6px] border border-blue-600 text-blue-600 bg-white hover:bg-blue-50 transition-colors flex items-center gap-1.5 cursor-pointer"
+          >
+            <span>Grant Leave</span>
+          </button>
+        </div>
       </div>
 
       {/* ── 4. Main Batch Workspace: Matching Image 2 Structure ── */}

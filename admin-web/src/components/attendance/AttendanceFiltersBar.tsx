@@ -58,7 +58,7 @@ export function AttendanceFiltersBar({
   const [showHelp, setShowHelp] = useState(false)
 
   return (
-    <div className="shrink-0 bg-white border-b border-slate-200 px-3 sm:px-6 py-2 sm:py-2.5 flex flex-col gap-2 relative z-30 shadow-2xs">
+    <div className="shrink-0 bg-white flex flex-col relative z-30 font-['Inter',sans-serif]">
       {/* ── Page Header Toolbar with Breadcrumbs on Left & Actions on Right (Unified Row) ── */}
       <AttendanceToolbar
         canEdit={canEdit}
@@ -81,16 +81,15 @@ export function AttendanceFiltersBar({
       <PageHelpBanner
         isOpen={showHelp}
         onClose={() => setShowHelp(false)}
-        className="-mx-3 sm:-mx-6 -my-1 rounded-none border-t border-b border-slate-200 shadow-inner"
       >
         On the <strong className="font-semibold text-slate-800">Attendance Overview</strong> page, get an overview of your teams' attendance information. Get quick answers to questions such as the number of work hours completed by the team in a month, shift compliance, and real-time punch telemetry.
       </PageHelpBanner>
 
       {/* ── Compact Filters Row: Search + Status + Branch + Month Calendar (without dates) ── */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-center">
+      <div className="bg-slate-50/70 border-b border-slate-200 px-3 sm:px-6 py-2.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-center">
         {/* Search Input: 4 cols */}
         <div className="lg:col-span-4 relative">
-          <span className="material-symbols-outlined text-[16px] text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none">
+          <span className="material-symbols-outlined text-[16px] text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none">
             search
           </span>
           <input
@@ -98,7 +97,7 @@ export function AttendanceFiltersBar({
             value={search}
             onChange={(e) => onFilterChange({ search: e.target.value })}
             placeholder="Search driver name, mobile, driver ID, category..."
-            className="w-full pl-8 pr-7 py-1.5 h-8 text-xs rounded-lg border border-slate-200 bg-white placeholder-slate-400 text-slate-800 focus:outline-none focus:ring-1 focus:ring-slate-900/10 focus:border-slate-400 transition-all"
+            className="w-full pl-9 pr-8 h-9 text-[13px] rounded-[6px] border border-slate-300 bg-white placeholder-slate-400 text-slate-800 focus:outline-none focus:border-rose-500 transition-colors"
           />
           {search && (
             <button
@@ -117,11 +116,12 @@ export function AttendanceFiltersBar({
           <select
             value={status}
             onChange={(e) => onFilterChange({ status: e.target.value })}
-            className="w-full px-2.5 py-1.5 h-8 text-xs rounded-lg border border-slate-200 bg-white text-slate-700 font-medium focus:outline-none focus:ring-1 focus:ring-slate-900/10 focus:border-slate-400 cursor-pointer"
+            className="w-full px-3 h-9 text-[13px] rounded-[6px] border border-slate-300 bg-white text-slate-800 focus:outline-none focus:border-rose-500 cursor-pointer"
           >
             <option value="all">All statuses</option>
-            <option value="active">Active drivers</option>
-            <option value="inactive">Inactive drivers</option>
+            <option value="active">Active (Open)</option>
+            <option value="completed">Completed (Closed)</option>
+            <option value="flagged">Flagged / Review</option>
           </select>
         </div>
 
@@ -136,7 +136,7 @@ export function AttendanceFiltersBar({
                 value={locked && effectiveBranches[0] ? String(effectiveBranches[0].id) : branchId}
                 disabled={locked}
                 onChange={(e) => onFilterChange({ branchId: e.target.value })}
-                className="w-full px-2.5 py-1.5 h-8 text-xs rounded-lg border border-slate-200 bg-white text-slate-700 font-medium focus:outline-none focus:ring-1 focus:ring-slate-900/10 focus:border-slate-400 cursor-pointer disabled:opacity-60"
+                className="w-full px-3 h-9 text-[13px] rounded-[6px] border border-slate-300 bg-white text-slate-800 focus:outline-none focus:border-rose-500 cursor-pointer disabled:bg-slate-100 disabled:text-slate-600 disabled:cursor-not-allowed"
               >
                 {!locked && <option value="all">All branches</option>}
                 {effectiveBranches.map((b) => (

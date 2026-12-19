@@ -2,7 +2,7 @@ import { useLocation } from 'react-router-dom'
 import PayrollInputsSalaryPage from '../payroll/PayrollInputsSalaryPage'
 import PayrollInputsLoanPage from '../payroll/PayrollInputsLoanPage'
 import PayrollInputsIncomeTaxPage from '../payroll/PayrollInputsIncomeTaxPage'
-import PayrollInputsLeaveTrackerPage from '../payroll/PayrollInputsLeaveTrackerPage'
+import EmployeeLeavePage from '../EmployeeLeavePage'
 import PayrollInputsStopSalaryPage from '../payroll/PayrollInputsStopSalaryPage'
 import PayrollInputsArrearsPage from '../payroll/PayrollInputsArrearsPage'
 import PayrollInputsSettlementPage from '../payroll/PayrollInputsSettlementPage'
@@ -23,7 +23,7 @@ export default function PayrollInputsPage() {
     return <PayrollInputsReimbursementPage />
   }
   if (path.includes('/leave-tracker')) {
-    return <PayrollInputsLeaveTrackerPage />
+    return <EmployeeLeavePage />
   }
   if (path.includes('/stop-salary')) {
     return <PayrollInputsStopSalaryPage />

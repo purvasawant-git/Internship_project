@@ -4,9 +4,13 @@ from apps.payroll_inputs import views
 urlpatterns = [
     path("v1/admin/payroll/groups", views.PayrollGroupListCreateView.as_view(), name="payroll-groups"),
     path("v1/admin/payroll/allowances", views.AllowanceTypeListCreateView.as_view(), name="payroll-allowances"),
+    path("v1/admin/payroll/salaries", views.DriverSalaryListView.as_view(), name="payroll-salaries"),
+    path("v1/admin/payroll/salaries/<int:driver_id>", views.DriverSalaryDetailView.as_view(), name="payroll-salary-detail"),
     path("v1/admin/payroll/salary-configs", views.MongoSalaryConfigView.as_view(), name="payroll-salary-configs"),
     path("v1/admin/payroll/tax-rules", views.MongoTaxRuleView.as_view(), name="payroll-tax-rules"),
+    path("v1/admin/payroll/tax-rules/<int:rule_id>", views.TaxRuleDetailView.as_view(), name="payroll-tax-rule-detail"),
     path("v1/admin/payroll/loans", views.LoanListCreateView.as_view(), name="payroll-loans"),
+    path("v1/admin/payroll/loans/<int:loan_id>", views.LoanDetailView.as_view(), name="payroll-loan-detail"),
     path("v1/admin/payroll/loans/<int:loan_id>/schedule", views.LoanScheduleView.as_view(), name="payroll-loan-schedule"),
     path("v1/admin/payroll/holds", views.SalaryHoldListCreateView.as_view(), name="payroll-holds"),
 ]

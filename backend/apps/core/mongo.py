@@ -1,6 +1,9 @@
+import socket
+import time
 from datetime import date, datetime, timezone
 from functools import lru_cache
 from typing import Any
+from urllib.parse import urlparse
 
 from django.conf import settings
 from django.core.cache import cache
@@ -25,9 +28,36 @@ DEFAULT_ATTENDANCE_RULES = {
 }
 
 
+_mongo_down_until: float = 0.0
+_MONGO_CIRCUIT_COOLDOWN_S = 30.0
+
+
+def is_mongo_available() -> bool:
+    """Fast-fail TCP check with 30s circuit breaker so offline MongoDB never stalls requests."""
+    global _mongo_down_until
+    now = time.monotonic()
+    if now < _mongo_down_until:
+        return False
+
+    parsed = urlparse(getattr(settings, "MONGO_URI", "mongodb://localhost:27017"))
+    host = parsed.hostname or "localhost"
+    port = parsed.port or 27017
+    try:
+        with socket.create_connection((host, port), timeout=0.15):
+            return True
+    except OSError:
+        _mongo_down_until = now + _MONGO_CIRCUIT_COOLDOWN_S
+        return False
+
+
 @lru_cache(maxsize=1)
 def _get_mongo_client() -> MongoClient:
-    return MongoClient(settings.MONGO_URI, serverSelectionTimeoutMS=3000)
+    return MongoClient(
+        settings.MONGO_URI,
+        serverSelectionTimeoutMS=500,
+        connectTimeoutMS=500,
+        socketTimeoutMS=1500,
+    )
 
 
 def get_mongo_db():
