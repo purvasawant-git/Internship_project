@@ -20,6 +20,7 @@ import EmployeeLeavePage from './pages/EmployeeLeavePage'
 import LeaveGranterPage from './pages/LeaveGranterPage'
 import ChauffeurAdminToolsPage from './pages/placeholder/ChauffeurAdminToolsPage'
 import HolidayListPage from './pages/HolidayListPage'
+import AdminToolsLeavePage from './pages/AdminToolsLeavePage'
 import PayrollInputsPage from './pages/placeholder/PayrollInputsPage'
 import PayrollProcessPage from './pages/placeholder/PayrollProcessPage'
 import PayrollVerifyPage from './pages/placeholder/PayrollVerifyPage'
@@ -93,6 +94,7 @@ export default function App() {
                       <Route path="/chauffeur/leave/*" element={<ChauffeurLeavePage />} />
                       <Route path="/chauffeur/admin-tools" element={<Navigate to="/chauffeur/admin-tools/holidays" replace />} />
                       <Route path="/chauffeur/admin-tools/holidays" element={<HolidayListPage />} />
+                      <Route path="/chauffeur/admin-tools/leave" element={<AdminToolsLeavePage />} />
                       <Route path="/chauffeur/admin-tools/*" element={<ChauffeurAdminToolsPage />} />
                     </Route>
 

@@ -5,7 +5,7 @@ from rest_framework.views import APIView
 
 from apps.accounts.authentication import AdminJWTAuthentication
 from apps.accounts.rbac import RBACPermission, has_perm
-from apps.attendance.rulebook import ist_today
+from apps.chauffeur_management.attendance.rulebook import ist_today
 from apps.core.scoping import apply_branch_and_category_scope
 from apps.drivers.models import Driver
 from apps.shifts.models import ShiftPunch, ShiftStatus

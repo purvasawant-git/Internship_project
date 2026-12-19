@@ -1,3 +1,57 @@
 {
-  "created": []
+  "created": [
+    {
+      "table": "branches",
+      "id": 9,
+      "name": "UITEST DEPOT"
+    },
+    {
+      "table": "ride_categories",
+      "id": 15,
+      "name": "STR- UITEST CLIENT",
+      "branch_id": 9
+    },
+    {
+      "table": "drivers",
+      "id": 42,
+      "name": "UITEST DRIVER ONE EDITED",
+      "mobile": "9000000012",
+      "user_id": 102
+    },
+    {
+      "table": "accounts_adminprofile",
+      "id": 20,
+      "user_id": 104,
+      "email": "uitest_ba@autoriders.in"
+    },
+    {
+      "table": "branches",
+      "id": 11,
+      "name": "UITEST ANNEX"
+    },
+    {
+      "table": "ride_categories",
+      "id": 18,
+      "name": "UITEST CORP CAT",
+      "branch_id": 9
+    },
+    {
+      "table": "ride_categories",
+      "id": 19,
+      "name": "STR- UITEST CLIENT TWO",
+      "branch_id": 9
+    }
+  ],
+  "notes": [
+    "6B Step 3: PASS with minimum page size 15 rows (TablePagination.tsx pageSizeOptions = [15, 25, 50, 100]; no 10 option).",
+    "6B Step 7: PASS (selector problem, modal shows all fields)"
+  ],
+  "uitest_branch_id": 9,
+  "uitest_category_id": 15,
+  "uitest_ba": {
+    "email": "uitest_ba@autoriders.in",
+    "password": "Password@456",
+    "user_id": 104,
+    "admin_profile_id": 20
+  }
 }

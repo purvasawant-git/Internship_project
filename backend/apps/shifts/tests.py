@@ -6,8 +6,8 @@ from rest_framework.test import APIClient
 
 from apps.accounts.models import AdminRole, AdminUser, Branch
 from apps.accounts.security import hash_password
-from apps.attendance.models import AttendanceConfig, AttendanceMaster
-from apps.attendance.rulebook import IST
+from apps.chauffeur_management.attendance.models import AttendanceConfig, AttendanceMaster
+from apps.chauffeur_management.attendance.rulebook import IST
 from apps.categories.models import RideCategory
 from apps.drivers.models import Driver
 from apps.shifts.models import ShiftPunch, ShiftStatus

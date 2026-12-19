@@ -16,14 +16,14 @@ from apps.accounts.models import (
     User,
     UserType,
 )
-from apps.attendance.models import AttendanceMaster, HolidayList
+from apps.chauffeur_management.attendance.models import AttendanceMaster, HolidayList
 from apps.audit.models import AuditLog
 from apps.categories.models import RideCategory
 from apps.core.crypto import encrypt_sensitive_field
 from apps.core.models import OutboxAggregateType, OutboxEvent, OutboxStatus
 from apps.core.mongo import get_mongo_db
 from apps.drivers.models import Driver, EmployeeProfile, EmploymentType
-from apps.leaves.models import DriverLeave, LeaveDurationType, LeaveStatus
+from apps.chauffeur_management.leave.models import DriverLeave, LeaveDurationType, LeaveStatus
 from apps.payroll_inputs.models import (
     AllowanceType,
     ArrearStatus,

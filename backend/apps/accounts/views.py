@@ -223,6 +223,8 @@ class BranchDetailView(APIView):
         branch = Branch.objects.filter(id=branch_id).first()
         if not branch:
             return Response({"detail": "Branch not found."}, status=status.HTTP_404_NOT_FOUND)
+        restored_categories = 0
+        restored_drivers = 0
         with transaction.atomic():
             if "name" in request.data and str(request.data["name"]).strip():
                 branch.name = str(request.data["name"]).strip().upper()
@@ -230,20 +232,57 @@ class BranchDetailView(APIView):
                 branch.state = str(request.data["state"] or "").strip()
             if "is_active" in request.data:
                 new_active = bool(request.data["is_active"])
+                was_active = branch.is_active
                 branch.is_active = new_active
-                if not new_active:
-                    from apps.categories.models import RideCategory
-                    from apps.drivers.models import Driver
-                    RideCategory.objects.filter(branch=branch, is_active=True).update(is_active=False)
+                from apps.categories.models import RideCategory
+                from apps.drivers.models import Driver
+                if not new_active and was_active:
+                    RideCategory.objects.filter(branch=branch, is_active=True).update(
+                        is_active=False, deactivated_by_branch=True
+                    )
                     drv_qs = Driver.objects.select_related("user").filter(branch=branch, is_active=True)
                     user_ids = list(drv_qs.values_list("user_id", flat=True))
-                    drv_qs.update(is_active=False)
+                    drv_qs.update(is_active=False, deactivated_by_branch=True)
                     if user_ids:
                         User.objects.filter(id__in=user_ids).update(is_active=False)
                         for u in User.objects.filter(id__in=user_ids):
                             blacklist_user_tokens(u)
+                    AuditLog.objects.create(
+                        admin=request.user,
+                        action="branch_deactivated",
+                        target_type="branch",
+                        target_id=branch.id,
+                        details={"name": branch.name},
+                    )
+                elif new_active and not was_active:
+                    restored_categories = RideCategory.objects.filter(
+                        branch=branch, deactivated_by_branch=True
+                    ).update(is_active=True, deactivated_by_branch=False)
+                    drv_qs = Driver.objects.filter(branch=branch, deactivated_by_branch=True)
+                    user_ids = list(drv_qs.values_list("user_id", flat=True))
+                    restored_drivers = drv_qs.update(is_active=True, deactivated_by_branch=False)
+                    if user_ids:
+                        User.objects.filter(id__in=user_ids).update(is_active=True)
+                    AuditLog.objects.create(
+                        admin=request.user,
+                        action="branch_activated",
+                        target_type="branch",
+                        target_id=branch.id,
+                        details={
+                            "name": branch.name,
+                            "restored_categories": restored_categories,
+                            "restored_drivers": restored_drivers,
+                        },
+                    )
             branch.save()
-        return Response({"id": branch.id, "name": branch.name, "state": branch.state, "is_active": branch.is_active})
+        return Response({
+            "id": branch.id,
+            "name": branch.name,
+            "state": branch.state,
+            "is_active": branch.is_active,
+            "restored_categories": restored_categories,
+            "restored_drivers": restored_drivers,
+        })
 
 
 class RoleListView(APIView):

@@ -359,13 +359,13 @@ export default function DriversRegistry() {
           <table className="w-full text-left border-collapse min-w-[950px]">
             <thead>
               <tr className="bg-white border-b border-slate-200 text-[11px] font-semibold text-slate-400 uppercase tracking-wider sticky top-0 z-10">
-                <th className="py-3 px-6">DRIVER</th>
-                <th className="py-3 px-6">MOBILE</th>
-                <th className="py-3 px-6">BRANCH</th>
-                <th className="py-3 px-6">CATEGORY</th>
-                <th className="py-3 px-6">TIMINGS & WORKING HOURS</th>
-                <th className="py-3 px-6">STATUS</th>
-                <th className="py-3 px-6 text-right sticky right-0 bg-white z-20 shadow-[-4px_0_8px_rgba(0,0,0,0.04)]">ACTIONS</th>
+                <th title="Chauffeur full name and ID" className="py-3 px-6">DRIVER</th>
+                <th title="Registered 10-digit mobile / login username" className="py-3 px-6">MOBILE</th>
+                <th title="Assigned depot / branch" className="py-3 px-6">BRANCH</th>
+                <th title="Assigned ride category (Corporate or STR)" className="py-3 px-6">CATEGORY</th>
+                <th title="Locked duty reporting window and working hours" className="py-3 px-6">TIMINGS & WORKING HOURS</th>
+                <th title="Active or Inactive account status" className="py-3 px-6">STATUS</th>
+                <th title="View, edit, reset password, or activate/deactivate driver" className="py-3 px-6 text-right sticky right-0 bg-white z-20 shadow-[-4px_0_8px_rgba(0,0,0,0.04)]">ACTIONS</th>
               </tr>
             </thead>
             <tbody className="text-xs divide-y divide-slate-100">

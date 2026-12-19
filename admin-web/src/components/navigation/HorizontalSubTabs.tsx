@@ -18,12 +18,14 @@ export interface HorizontalSubTabsProps {
   activeModuleName: string
   subTabs: SubTabItem[]
   onModuleClick?: () => void
+  resolveTargetUrl?: (to: string) => string
 }
 
 export function HorizontalSubTabs({
   activeModuleName,
   subTabs,
   onModuleClick,
+  resolveTargetUrl,
 }: HorizontalSubTabsProps) {
   const location = useLocation()
   const [openSubTab, setOpenSubTab] = useState<string | null>(null)
@@ -158,7 +160,7 @@ export function HorizontalSubTabs({
                           return (
                             <NavLink
                               key={leaf.to}
-                              to={leaf.to}
+                              to={resolveTargetUrl ? resolveTargetUrl(leaf.to) : leaf.to}
                               role="menuitem"
                               onClick={() => setOpenSubTab(null)}
                               className={`group flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs transition-colors duration-150 ${
@@ -193,7 +195,7 @@ export function HorizontalSubTabs({
           return (
             <NavLink
               key={tab.label}
-              to={tab.to || '#'}
+              to={resolveTargetUrl ? resolveTargetUrl(tab.to || '#') : tab.to || '#'}
               className={`px-2.5 sm:px-3 py-1.5 text-xs rounded-lg transition-all flex items-center shrink-0 select-none cursor-pointer ${
                 isDirectActive
                   ? 'text-slate-900 font-semibold bg-slate-100/90 shadow-2xs'

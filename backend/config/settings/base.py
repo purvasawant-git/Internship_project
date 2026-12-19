@@ -34,8 +34,8 @@ INSTALLED_APPS = [
     "apps.categories",
     "apps.drivers",
     "apps.shifts",
-    "apps.attendance",
-    "apps.leaves",
+    "apps.chauffeur_management.attendance",
+    "apps.chauffeur_management.leave",
     "apps.live",
     "apps.dashboard",
     "apps.payroll_inputs",
@@ -106,6 +106,8 @@ if _redis_url:
             "OPTIONS": {
                 "CLIENT_CLASS": "django_redis.client.DefaultClient",
                 "IGNORE_EXCEPTIONS": True,
+                "SOCKET_CONNECT_TIMEOUT": float(os.getenv("REDIS_SOCKET_CONNECT_TIMEOUT", "2")),
+                "SOCKET_TIMEOUT": float(os.getenv("REDIS_SOCKET_TIMEOUT", "2")),
             },
         }
     }

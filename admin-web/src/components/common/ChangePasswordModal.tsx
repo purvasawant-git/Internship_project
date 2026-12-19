@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { apiClient } from '../../api/client'
 import { useAuth } from '../../auth/AuthContext'
 import { useToast } from './Toast'
+import { saveAutofillCred } from '../../utils/autofillCreds'
 
 interface ChangePasswordModalProps {
   onClose?: () => void
@@ -62,10 +63,11 @@ export function ChangePasswordModal({ onClose }: ChangePasswordModalProps = {}) 
         new_password: newPassword,
       })
 
-      // Update stored local user object to clear must_change_password
+      // Update stored session user object & grant 31-day autofill permit for the new password
       if (user) {
         const updatedUser = { ...user, must_change_password: false }
-        localStorage.setItem('admin_user', JSON.stringify(updatedUser))
+        sessionStorage.setItem('admin_user', JSON.stringify(updatedUser))
+        saveAutofillCred(user.email || user.username, newPassword)
       }
       await refreshUser()
 

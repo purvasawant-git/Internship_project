@@ -8,7 +8,7 @@ from apps.accounts.models import AdminUser, Branch
 from apps.categories.models import RideCategory
 from apps.drivers.models import Driver
 from apps.shifts.models import ShiftPunch, ShiftStatus
-from apps.attendance.models import AttendanceMaster
+from apps.chauffeur_management.attendance.models import AttendanceMaster
 
 
 class CoreEndpointsTests(TestCase):

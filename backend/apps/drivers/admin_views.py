@@ -35,9 +35,10 @@ def _validate_category_branch(branch_id: int | None, ride_category_id) -> Respon
         return Response({"ride_category_id": ["Invalid ride_category_id."]}, status=status.HTTP_400_BAD_REQUEST)
     cat = RideCategory.objects.filter(id=cat_id).first()
     if not cat:
-        return Response({"ride_category_id": ["Ride category not found."]}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"detail": "Ride category not found.", "ride_category_id": ["Ride category not found."]}, status=status.HTTP_400_BAD_REQUEST)
     if cat.branch_id is not None and branch_id is not None and cat.branch_id != int(branch_id):
-        return Response({"ride_category_id": ["Category does not belong to the selected branch."]}, status=status.HTTP_400_BAD_REQUEST)
+        msg = "Category does not belong to the selected branch."
+        return Response({"detail": msg, "ride_category_id": [msg]}, status=status.HTTP_400_BAD_REQUEST)
     return None
 
 
@@ -317,7 +318,8 @@ class AdminDriverStatusActionView(APIView):
         if self.action_type == "deactivate":
             with transaction.atomic():
                 driver.is_active = False
-                driver.save(update_fields=["is_active"])
+                driver.deactivated_by_branch = False
+                driver.save(update_fields=["is_active", "deactivated_by_branch"])
                 driver.user.is_active = False
                 driver.user.save(update_fields=["is_active"])
                 blacklist_user_tokens(driver.user)
@@ -327,7 +329,8 @@ class AdminDriverStatusActionView(APIView):
         if self.action_type == "activate":
             with transaction.atomic():
                 driver.is_active = True
-                driver.save(update_fields=["is_active"])
+                driver.deactivated_by_branch = False
+                driver.save(update_fields=["is_active", "deactivated_by_branch"])
                 driver.user.is_active = True
                 driver.user.must_change_password = True
                 driver.user.save(update_fields=["is_active", "must_change_password"])

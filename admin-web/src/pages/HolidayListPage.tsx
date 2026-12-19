@@ -1,5 +1,9 @@
-import { useState, useMemo, useRef } from 'react'
+import { useState, useMemo, useRef, useEffect, useCallback } from 'react'
+import { apiClient } from '../api/client'
+import { useAuth } from '../auth/AuthContext'
 import { useToast } from '../components/common/Toast'
+import { getTodayIst } from '../utils/dateUtils'
+import { useScopedBranchesAndCategories } from '../hooks/useScopedBranchesAndCategories'
 import { PageHelpBanner, ShowHelpButton } from '../components/common/PageHelpBanner'
 
 export interface HolidayItem {
@@ -8,46 +12,19 @@ export interface HolidayItem {
   dateStr: string // "YYYY-MM-DD", e.g. "2026-01-26"
   formattedDate: string // e.g. "26 Jan 2026"
   day: string // e.g. "Monday", "Wednesday", etc.
-  category: string // "All", "STR-Novotel", "STR-Shell", "STR-SCB", "Corporate / Fleet"
-  location: string // "All Branches (Nationwide)", "Mumbai", "Delhi", etc.
+  categoryId: number | null
+  category: string // "All Categories" or ride category name
+  branchId: number | null
+  location: string // "All Branches" or branch name
+  isNational: boolean
 }
 
-export interface MasterHolidayCatalogItem {
+interface PendingHolidayItem {
+  tempId: string
   name: string
-  dateLabel: string
-  monthIndex: number // 0-11
-  dayOfMonth: number
-  defaultCategory: string
+  dateStr: string
+  formattedDate: string
 }
-
-// Mandatory Master Holidays requested by user:
-// Republic Day: January 26
-// Independence Day: August 15
-// Gandhi Jayanti: October 2
-const MASTER_HOLIDAYS: MasterHolidayCatalogItem[] = []
-
-const CATEGORY_OPTIONS = [
-  'All Categories',
-  'STR-Novotel',
-  'STR-Shell',
-  'STR-SCB',
-  'Corporate / Fleet',
-  'VIP Chauffeur',
-  'Spot Rental',
-  'Intercity Outstation',
-]
-
-const BRANCH_OPTIONS = [
-  'All Branches',
-  'Ahmedabad',
-  'Mumbai',
-  'Delhi',
-  'Bangalore',
-  'Pune',
-  'Hyderabad',
-  'Chennai',
-  'Kolkata',
-]
 
 const PERIOD_OPTIONS = [
   'Jan 2024 - Dec 2024',
@@ -73,24 +50,35 @@ function formatDisplayDate(year: number, month: number, day: number): { dateStr:
   return { dateStr, formattedDate, dayName: fullDayNames[d.getDay()] }
 }
 
-// Initial default holidays for 2026 including the 3 core national holidays
-const INITIAL_HOLIDAYS: HolidayItem[] = []
-
 export default function HolidayListPage() {
+  const { user } = useAuth()
   const { showToast } = useToast()
+  const canManageHolidays =
+    (user?.role || '').toLowerCase() === 'super_admin' ||
+    (user?.role || '').toLowerCase() === 'branch_admin'
+
+  const todayIst = useMemo(() => getTodayIst(), [])
+  const initialYear = Number(todayIst.slice(0, 4))
+  const initialMonth = Number(todayIst.slice(5, 7)) - 1
 
   // ── State ──
-  const [holidays, setHolidays] = useState<HolidayItem[]>(INITIAL_HOLIDAYS)
-  const [selectedPeriod, setSelectedPeriod] = useState<string>('Jan 2026 - Dec 2026')
-  const [selectedBranch, setSelectedBranch] = useState<string>('All Branches')
+  const {
+    branches,
+    categories,
+    selectedBranch,
+    setSelectedBranch,
+    isBranchLocked,
+  } = useScopedBranchesAndCategories()
+  const [holidays, setHolidays] = useState<HolidayItem[]>([])
+  const [selectedPeriod, setSelectedPeriod] = useState<string>(`Jan ${initialYear} - Dec ${initialYear}`)
   const [selectedCategory, setSelectedCategory] = useState<string>('All Categories')
   const [searchQuery, setSearchQuery] = useState<string>('')
   const [viewScope, setViewScope] = useState<'year' | 'month'>('year')
 
   // Calendar Navigation State
-  const [currentYear, setCurrentYear] = useState<number>(2026)
-  const [currentMonth, setCurrentMonth] = useState<number>(0) // 0-indexed: 0 = Jan (Republic Day month)
-  const [selectedDateStr, setSelectedDateStr] = useState<string>('2026-01-26')
+  const [currentYear, setCurrentYear] = useState<number>(initialYear)
+  const [currentMonth, setCurrentMonth] = useState<number>(initialMonth)
+  const [selectedDateStr, setSelectedDateStr] = useState<string>(todayIst)
 
   // Holiday text input for inline editor on the left calendar
   const [holidayTextInput, setHolidayTextInput] = useState<string>('')
@@ -106,16 +94,85 @@ export default function HolidayListPage() {
     }
   }
 
-  // Master List Modal state
-  const [showMasterModal, setShowMasterModal] = useState<boolean>(false)
-  const [selectedMasterNames, setSelectedMasterNames] = useState<Set<string>>(
-    new Set(['Republic Day', 'Independence Day', 'Gandhi Jayanti'])
-  )
-  const [masterCategoryToApply, setMasterCategoryToApply] = useState<string>('All')
+  // Add Holidays Modal state (matches wireframe: scoped Branch & Category, single Date, Review list, Issue to Drivers)
+  const isSuperAdmin = (user?.role || '').toLowerCase() === 'super_admin'
+  const [showAddHolidaysModal, setShowAddHolidaysModal] = useState<boolean>(false)
+  const [modalBranchId, setModalBranchId] = useState<string>('')
+  const [modalCategoryId, setModalCategoryId] = useState<string>('')
+  const [modalHolidayName, setModalHolidayName] = useState<string>('')
+  const [modalHolidayDate, setModalHolidayDate] = useState<string>(todayIst)
+  const [pendingHolidays, setPendingHolidays] = useState<PendingHolidayItem[]>([])
 
   const [isSaving, setIsSaving] = useState<boolean>(false)
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false)
   const [showHelp, setShowHelp] = useState<boolean>(false)
+
+  const fetchHolidays = useCallback(async () => {
+    setIsRefreshing(true)
+    try {
+      const res = await apiClient.get<Array<{
+        id: number
+        date: string
+        name: string
+        branch_id: number | null
+        branch_name: string
+        ride_category_id: number | null
+        ride_category_name?: string
+        is_national: boolean
+      }>>('/v1/admin/attendance-config/holidays')
+      const items = Array.isArray(res.data) ? res.data : []
+      const mapped: HolidayItem[] = items.map((h) => {
+        const [y, m, d] = h.date.split('-').map(Number)
+        const { dateStr, formattedDate, dayName } = formatDisplayDate(y, m - 1, d)
+        return {
+          id: h.id,
+          occasion: h.name,
+          dateStr,
+          formattedDate,
+          day: dayName,
+          categoryId: h.ride_category_id ?? null,
+          category: h.ride_category_name || (h.ride_category_id ? 'Category' : 'All'),
+          branchId: h.branch_id ?? null,
+          location: h.branch_name || 'All Branches',
+          isNational: h.is_national,
+        }
+      })
+      setHolidays(mapped)
+    } catch (err: any) {
+      showToast(err.response?.data?.detail || 'Failed to load holidays.', 'error')
+    } finally {
+      setIsRefreshing(false)
+    }
+  }, [showToast])
+
+  useEffect(() => {
+    fetchHolidays()
+  }, [fetchHolidays])
+
+  useEffect(() => {
+    const onTabActivated = (e: Event) => {
+      const detail = (e as CustomEvent<{ pathname?: string }>).detail
+      if (detail?.pathname === '/chauffeur/admin-tools/holidays') {
+        fetchHolidays()
+      }
+    }
+    window.addEventListener('tab:activated', onTabActivated)
+    return () => window.removeEventListener('tab:activated', onTabActivated)
+  }, [fetchHolidays])
+
+  const categoryOptions = useMemo(() => {
+    const filtered =
+      selectedBranch === 'All'
+        ? categories
+        : categories.filter((c) => String(c.branch_id ?? '') === selectedBranch)
+    return ['All Categories', ...Array.from(new Set(filtered.map((c) => c.name)))]
+  }, [categories, selectedBranch])
+
+  useEffect(() => {
+    if (selectedCategory !== 'All Categories' && !categoryOptions.includes(selectedCategory)) {
+      setSelectedCategory('All Categories')
+    }
+  }, [categoryOptions, selectedCategory])
 
   // Sync year when Period changes
   const handlePeriodChange = (val: string) => {
@@ -232,12 +289,10 @@ export default function HolidayListPage() {
   const holidaysByDate = useMemo(() => {
     const map = new Map<string, HolidayItem[]>()
     holidays.forEach((h) => {
-      // Filter by Category
-      if (selectedCategory !== 'All Categories' && h.category !== 'All' && h.category !== selectedCategory) {
+      if (selectedCategory !== 'All Categories' && h.category !== 'All' && h.category !== 'All Categories' && h.category !== selectedCategory) {
         return
       }
-      // Filter by Branch
-      if (selectedBranch !== 'All Branches' && h.location !== 'All' && h.location !== 'All Branches' && h.location !== selectedBranch) {
+      if (selectedBranch !== 'All' && h.branchId !== null && String(h.branchId) !== selectedBranch) {
         return
       }
       const list = map.get(h.dateStr) || []
@@ -251,28 +306,26 @@ export default function HolidayListPage() {
   const displayedHolidays = useMemo(() => {
     return holidays
       .filter((h) => {
-        // Scope filter: Whole Year vs Selected Month
         if (viewScope === 'month') {
           const itemMonth = h.dateStr.slice(0, 7)
           const curMonthStr = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}`
           if (itemMonth !== curMonthStr) return false
+        } else {
+          if (!h.dateStr.startsWith(`${currentYear}-`)) return false
         }
 
-        // Category filter
         if (selectedCategory !== 'All Categories') {
-          if (h.category !== 'All' && h.category !== selectedCategory) {
+          if (h.category !== 'All' && h.category !== 'All Categories' && h.category !== selectedCategory) {
             return false
           }
         }
 
-        // Branch filter
-        if (selectedBranch !== 'All Branches') {
-          if (h.location !== 'All' && h.location !== 'All Branches' && h.location !== selectedBranch) {
+        if (selectedBranch !== 'All') {
+          if (h.branchId !== null && String(h.branchId) !== selectedBranch) {
             return false
           }
         }
 
-        // Search Query filter
         if (searchQuery.trim()) {
           const q = searchQuery.toLowerCase()
           const matchOccasion = h.occasion.toLowerCase().includes(q)
@@ -312,129 +365,161 @@ export default function HolidayListPage() {
   }
 
   // Save or Update Holiday from inline input box
-  const handleSaveInlineHoliday = () => {
+  const handleSaveInlineHoliday = async () => {
+    if (!canManageHolidays) return
     if (!selectedDateStr || !holidayTextInput.trim()) {
       showToast('Please enter a holiday name', 'error')
       return
     }
 
-    const [y, m, d] = selectedDateStr.split('-').map(Number)
-    const { formattedDate, dayName } = formatDisplayDate(y, m - 1, d)
-
-    const existingIndex = holidays.findIndex((h) => h.dateStr === selectedDateStr)
-    if (existingIndex >= 0) {
-      // Update existing
-      setHolidays((prev) => {
-        const next = [...prev]
-        next[existingIndex] = {
-          ...next[existingIndex],
-          occasion: holidayTextInput.trim(),
-        }
-        return next
-      })
-      showToast(`Updated holiday "${holidayTextInput.trim()}" on ${formattedDate}`, 'success')
-    } else {
-      // Add new
-      const newItem: HolidayItem = {
-        id: Date.now(),
-        occasion: holidayTextInput.trim(),
-        dateStr: selectedDateStr,
-        formattedDate,
-        day: dayName,
-        category: selectedCategory === 'All Categories' ? 'All' : selectedCategory,
-        location: selectedBranch,
+    const name = holidayTextInput.trim()
+    const existing = holidays.find((h) => h.dateStr === selectedDateStr)
+    setIsSaving(true)
+    try {
+      if (existing) {
+        await apiClient.put(`/v1/admin/holidays/${existing.id}`, { name })
+        showToast(`Updated holiday "${name}"`, 'success')
+      } else {
+        const branchId = selectedBranch !== 'All' ? Number(selectedBranch) : null
+        const matchedCat =
+          selectedCategory !== 'All Categories'
+            ? categories.find((c) => c.name === selectedCategory)
+            : undefined
+        const catId = matchedCat ? matchedCat.id : null
+        await apiClient.post('/v1/admin/attendance-config/holidays', {
+          date: selectedDateStr,
+          name,
+          branch_id: branchId,
+          ride_category_id: catId,
+          is_national: branchId === null && catId === null,
+        })
+        showToast(`Added holiday "${name}"`, 'success')
       }
-      setHolidays((prev) => [...prev, newItem])
-      showToast(`Added holiday "${holidayTextInput.trim()}" on ${formattedDate}`, 'success')
+      setEditingHolidayDateStr(null)
+      await fetchHolidays()
+    } catch (err: any) {
+      showToast(err.response?.data?.detail || 'Failed to save holiday.', 'error')
+    } finally {
+      setIsSaving(false)
     }
-    // Close the floating input box after save
-    setEditingHolidayDateStr(null)
   }
 
   // Remove Holiday for currently selected date
-  const handleDeleteInlineHoliday = () => {
+  const handleDeleteInlineHoliday = async () => {
     if (!selectedDateStr) return
     const existing = holidays.find((h) => h.dateStr === selectedDateStr)
     if (existing) {
-      handleDeleteHoliday(existing.id)
+      await handleDeleteHoliday(existing.id)
       setHolidayTextInput('')
       setEditingHolidayDateStr(null)
     }
   }
 
   // Remove Holiday from day box editor or right table
-  const handleDeleteHoliday = (id: number) => {
+  const handleDeleteHoliday = async (id: number) => {
+    if (!canManageHolidays) return
     const item = holidays.find((h) => h.id === id)
-    setHolidays((prev) => prev.filter((h) => h.id !== id))
-    if (item) {
-      showToast(`Removed "${item.occasion}" from Holiday List`, 'info')
-      if (item.dateStr === selectedDateStr) {
+    try {
+      await apiClient.delete(`/v1/admin/holidays/${id}`)
+      showToast(`Removed "${item?.occasion || 'Holiday'}" from Holiday List`, 'info')
+      if (item && item.dateStr === selectedDateStr) {
         setHolidayTextInput('')
       }
+      await fetchHolidays()
+    } catch (err: any) {
+      showToast(err.response?.data?.detail || 'Failed to delete holiday.', 'error')
     }
   }
 
-  // Add From Master List Action (adds Republic Day, Independence Day, Gandhi Jayanti, etc.)
-  const handleAddFromMasterList = () => {
-    if (selectedMasterNames.size === 0) {
-      showToast('Please select at least one holiday from the master list', 'error')
+  const filteredModalCategories = useMemo(() => {
+    if (!modalBranchId) return categories
+    return categories.filter((c) => String(c.branch_id ?? '') === modalBranchId)
+  }, [categories, modalBranchId])
+
+  const hasScopedCategories =
+    !isSuperAdmin && Array.isArray(user?.allowed_category_ids) && user.allowed_category_ids.length > 0
+  const isCategoryLocked = hasScopedCategories && filteredModalCategories.length <= 1
+
+  const initModalScopeDefaults = useCallback(() => {
+    if (isSuperAdmin) {
+      setModalBranchId('')
+      setModalCategoryId('')
+    } else {
+      const defBranch = branches[0] ? String(branches[0].id) : ''
+      setModalBranchId(defBranch)
+      const branchCats = defBranch
+        ? categories.filter((c) => String(c.branch_id ?? '') === defBranch)
+        : categories
+      if (hasScopedCategories && branchCats.length === 1) {
+        setModalCategoryId(String(branchCats[0].id))
+      } else {
+        setModalCategoryId('')
+      }
+    }
+  }, [isSuperAdmin, branches, categories, hasScopedCategories])
+
+  useEffect(() => {
+    if (
+      modalCategoryId &&
+      !filteredModalCategories.some((c) => String(c.id) === modalCategoryId)
+    ) {
+      setModalCategoryId('')
+    }
+  }, [filteredModalCategories, modalCategoryId])
+
+  const handleAddToPendingList = () => {
+    const name = modalHolidayName.trim()
+    if (!name || !modalHolidayDate) {
+      showToast('Please enter both holiday name and date.', 'error')
       return
     }
-
-    let addedCount = 0
-    const newItems: HolidayItem[] = []
-
-    MASTER_HOLIDAYS.forEach((master) => {
-      if (selectedMasterNames.has(master.name)) {
-        const { dateStr, formattedDate, dayName } = formatDisplayDate(currentYear, master.monthIndex, master.dayOfMonth)
-        // Check if already exists on this date
-        const alreadyExists = holidays.some((h) => h.dateStr === dateStr && h.occasion === master.name)
-        if (!alreadyExists) {
-          newItems.push({
-            id: Date.now() + Math.floor(Math.random() * 10000),
-            occasion: master.name,
-            dateStr,
-            formattedDate,
-            day: dayName,
-            category: masterCategoryToApply,
-            location: 'All Branches',
-          })
-          addedCount++
-        }
-      }
-    })
-
-    if (addedCount > 0) {
-      setHolidays((prev) => [...prev, ...newItems])
-      showToast(`Successfully added ${addedCount} holiday(s) from Master List`, 'success')
-    } else {
-      showToast('Selected master holidays are already present in the list', 'info')
+    if (pendingHolidays.some((p) => p.dateStr === modalHolidayDate && p.name.toLowerCase() === name.toLowerCase())) {
+      showToast('This holiday is already in the review list.', 'info')
+      return
     }
-
-    setShowMasterModal(false)
+    const [y, m, d] = modalHolidayDate.split('-').map(Number)
+    const { formattedDate } = formatDisplayDate(y, m - 1, d)
+    setPendingHolidays((prev) => [
+      ...prev,
+      {
+        tempId: `${modalHolidayDate}-${Date.now()}`,
+        name,
+        dateStr: modalHolidayDate,
+        formattedDate,
+      },
+    ])
+    setModalHolidayName('')
   }
 
-  // Toggle master item selection
-  const handleToggleMasterItem = (name: string) => {
-    setSelectedMasterNames((prev) => {
-      const next = new Set(prev)
-      if (next.has(name)) next.delete(name)
-      else next.add(name)
-      return next
-    })
+  const handleRemovePendingHoliday = (tempId: string) => {
+    setPendingHolidays((prev) => prev.filter((p) => p.tempId !== tempId))
   }
 
-  const handleSelectAllMasterItems = () => {
-    setSelectedMasterNames(new Set(MASTER_HOLIDAYS.map((m) => m.name)))
-  }
+  const handleIssueHolidaysToDrivers = async () => {
+    if (!canManageHolidays || pendingHolidays.length === 0) return
+    const branchId = modalBranchId ? Number(modalBranchId) : null
+    const catId = modalCategoryId ? Number(modalCategoryId) : null
 
-  // Save calendar action
-  const handleSaveCalendar = () => {
     setIsSaving(true)
-    setTimeout(() => {
+    try {
+      await apiClient.post('/v1/admin/attendance-config/holidays', {
+        holidays: pendingHolidays.map((p) => ({
+          name: p.name,
+          date: p.dateStr,
+          branch_id: branchId,
+          ride_category_id: catId,
+          is_national: branchId === null && catId === null,
+        })),
+      })
+      showToast(`Issued ${pendingHolidays.length} holiday(s) to drivers.`, 'success')
+      setPendingHolidays([])
+      setShowAddHolidaysModal(false)
+      await fetchHolidays()
+    } catch (err: any) {
+      showToast(err.response?.data?.detail || 'Failed to issue holidays.', 'error')
+    } finally {
       setIsSaving(false)
-      showToast(`Holiday List saved successfully for ${selectedPeriod}`, 'success')
-    }, 500)
+    }
   }
 
   // Export to Excel / CSV
@@ -462,12 +547,9 @@ export default function HolidayListPage() {
   }
 
   // Refresh
-  const handleRefresh = () => {
-    setIsRefreshing(true)
-    setTimeout(() => {
-      setIsRefreshing(false)
-      showToast('Holiday calendar refreshed', 'info')
-    }, 400)
+  const handleRefresh = async () => {
+    await fetchHolidays()
+    showToast('Holiday calendar refreshed', 'info')
   }
 
   return (
@@ -485,25 +567,14 @@ export default function HolidayListPage() {
           <span className="text-slate-900 font-bold">Holiday List</span>
         </div>
 
-        {/* Action Buttons: SAVE, EXPORT, LOGS, REFRESH */}
+        {/* Action Buttons: Refresh & Show Help */}
         <div className="flex items-center gap-2">
-          {/* Save Button (Red theme) */}
-          <button
-            type="button"
-            onClick={handleSaveCalendar}
-            disabled={isSaving}
-            className="h-8 px-3.5 text-xs font-semibold rounded-lg bg-rose-600 text-white hover:bg-rose-700 transition-colors shadow-2xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-          >
-            <span className="material-symbols-outlined text-[15px]">save</span>
-            <span>{isSaving ? 'Saving...' : 'SAVE'}</span>
-          </button>
-
           {/* Refresh Icon Button */}
           <button
             type="button"
             onClick={handleRefresh}
             title="Refresh holiday data"
-            className={`h-8 w-8 flex items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-600 hover:bg-slate-50 transition-colors shadow-2xs cursor-pointer ${
+            className={`h-9 w-9 flex items-center justify-center rounded-[6px] border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition-colors shadow-2xs cursor-pointer ${
               isRefreshing ? 'animate-spin text-rose-600' : ''
             }`}
           >
@@ -520,15 +591,15 @@ export default function HolidayListPage() {
         The <strong className="font-semibold text-slate-800">Holiday List</strong> page displays all the holidays declared for the year. You can also manage the Holiday calendar here. You may define the same holidays across the organization or have a different list across various employee categories (Location, Factory, and so on).
       </PageHelpBanner>
 
-      {/* ── 2. Top Filter Bar: Period, Branches, Add From Master List ── */}
-      <div className="px-4 sm:px-6 py-2.5 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+      {/* ── 2. Top Filter Bar: Period, Branches, Add Holidays ── */}
+      <div className="px-4 sm:px-6 py-3 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
-          {/* Period Dropdown (e.g. Jan 2026 - Dec 2026) */}
+          {/* Period Dropdown */}
           <div className="relative">
             <select
               value={selectedPeriod}
               onChange={(e) => handlePeriodChange(e.target.value)}
-              className="h-8 pl-3 pr-8 text-xs rounded-lg border border-slate-300 bg-white text-slate-800 font-semibold focus:outline-none focus:ring-1 focus:ring-slate-800 cursor-pointer shadow-2xs"
+              className="h-9 pl-3 pr-8 text-[13px] rounded-[6px] border border-slate-300 bg-white text-slate-800 font-medium focus:outline-none focus:ring-1 focus:ring-slate-800 cursor-pointer shadow-2xs"
             >
               {PERIOD_OPTIONS.map((p) => (
                 <option key={p} value={p}>
@@ -542,41 +613,49 @@ export default function HolidayListPage() {
           <div className="relative">
             <select
               value={selectedBranch}
+              disabled={isBranchLocked}
               onChange={(e) => setSelectedBranch(e.target.value)}
-              className="h-8 pl-3 pr-8 text-xs rounded-lg border border-slate-300 bg-white text-slate-700 font-medium focus:outline-none focus:ring-1 focus:ring-slate-800 cursor-pointer shadow-2xs"
+              title="Filter holidays by branch"
+              className="h-9 pl-3 pr-8 text-[13px] rounded-[6px] border border-slate-300 bg-white text-slate-700 font-medium focus:outline-none focus:ring-1 focus:ring-slate-800 cursor-pointer shadow-2xs disabled:bg-slate-100 disabled:text-slate-500"
             >
-              {BRANCH_OPTIONS.map((b) => (
-                <option key={b} value={b}>
-                  {b}
+              {!isBranchLocked && <option value="All">All Branches</option>}
+              {branches.map((b) => (
+                <option key={b.id} value={String(b.id)}>
+                  {b.name}
                 </option>
               ))}
             </select>
           </div>
         </div>
 
-        {/* Master List Button (Red theme) */}
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={() => setShowMasterModal(true)}
-            className="h-8 px-3 text-xs font-semibold rounded-lg bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100/70 transition-colors cursor-pointer flex items-center gap-1.5 shadow-2xs"
-          >
-            <span className="material-symbols-outlined text-[16px]">library_add</span>
-            <span>Add From Master List</span>
-          </button>
-        </div>
+        {/* Add Holidays Button (Branch Admin / Super Admin only) */}
+        {canManageHolidays && (
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                initModalScopeDefaults()
+                setModalHolidayDate(selectedDateStr || todayIst)
+                setShowAddHolidaysModal(true)
+              }}
+              title="Add or issue holidays to drivers"
+              className="h-9 px-3.5 text-[13px] font-semibold rounded-[6px] bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100/70 transition-colors cursor-pointer flex items-center gap-1.5 shadow-2xs"
+            >
+              <span className="material-symbols-outlined text-[16px]">library_add</span>
+              <span>Add Holidays</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* ── 3. Main Split Workspace: Left Calendar & Right Summary Table ── */}
-      <div className="flex-1 p-3 sm:p-5">
+      <div className="flex-1 px-4 sm:px-6 py-4 sm:py-5">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* ══════════════════════════════════════════════════════════════════════
-              LEFT SIDE: Calendar View (Direct on page, matching Leave Calendar)
-          ══════════════════════════════════════════════════════════════════════ */}
+          {/* LEFT SIDE: Calendar View */}
           <div className="lg:col-span-5 flex flex-col">
-            {/* Calendar Top Navigation Header: Month Year + today + < > on the same row */}
-            <div className="flex items-center justify-end gap-2.5 pb-2.5">
-              <h2 className="text-base font-bold text-slate-900 select-none tracking-tight mr-1">
+            {/* Calendar Top Navigation Header */}
+            <div className="flex items-center justify-end gap-2.5 pb-3">
+              <h2 className="text-[18px] font-bold text-slate-900 select-none tracking-tight mr-1">
                 {currentMonthName} {currentYear}
               </h2>
 
@@ -585,18 +664,18 @@ export default function HolidayListPage() {
                 type="button"
                 onClick={handleToday}
                 title="Jump to current date"
-                className="px-2.5 py-1 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded shadow-2xs transition-colors cursor-pointer select-none"
+                className="h-8 px-3 text-[12px] font-medium text-slate-600 bg-white hover:bg-slate-50 border border-slate-200 rounded-[6px] shadow-2xs transition-colors cursor-pointer select-none"
               >
                 today
               </button>
 
               {/* Arrow Navigation buttons < > */}
-              <div className="inline-flex rounded border border-slate-300 bg-white shadow-2xs overflow-hidden">
+              <div className="inline-flex h-8 rounded-[6px] border border-slate-200 bg-white shadow-2xs overflow-hidden">
                 <button
                   type="button"
                   onClick={handlePrevMonth}
                   title="Previous month"
-                  className="p-1 text-slate-600 hover:bg-slate-50 transition-colors border-r border-slate-300 cursor-pointer flex items-center justify-center w-7 h-6.5"
+                  className="px-2 text-slate-500 hover:text-slate-800 hover:bg-slate-50 transition-colors border-r border-slate-200 cursor-pointer flex items-center justify-center w-8 h-full"
                 >
                   <span className="text-[10px] select-none">◀</span>
                 </button>
@@ -604,7 +683,7 @@ export default function HolidayListPage() {
                   type="button"
                   onClick={handleNextMonth}
                   title="Next month"
-                  className="p-1 text-slate-600 hover:bg-slate-50 transition-colors cursor-pointer flex items-center justify-center w-7 h-6.5"
+                  className="px-2 text-slate-500 hover:text-slate-800 hover:bg-slate-50 transition-colors cursor-pointer flex items-center justify-center w-8 h-full"
                 >
                   <span className="text-[10px] select-none">▶</span>
                 </button>
@@ -612,7 +691,7 @@ export default function HolidayListPage() {
             </div>
 
             {/* Calendar Grid Table */}
-            <div className="w-full border border-slate-300 bg-white shadow-2xs select-none">
+            <div className="w-full border border-slate-300 rounded-[6px] overflow-hidden bg-white shadow-2xs select-none">
               {/* Day of Week Header: Sun Mon Tue Wed Thu Fri Sat */}
               <div className="grid grid-cols-7 bg-slate-50 border-b border-slate-300 text-center text-xs font-bold text-slate-700 py-1.5">
                 {DAYS_OF_WEEK.map((day) => (
@@ -646,7 +725,7 @@ export default function HolidayListPage() {
                           }
                         }
                       }}
-                      className={`relative group min-h-[58px] sm:min-h-[64px] p-1.5 text-left flex flex-col justify-between transition-all cursor-pointer ${
+                      className={`relative group min-h-[68px] sm:min-h-[76px] p-2 text-left flex flex-col justify-between transition-all cursor-pointer ${
                         isHoliday && cell.isCurrentMonth
                           ? isSelected
                             ? 'bg-purple-100 ring-2 ring-inset ring-purple-600 font-bold'
@@ -661,7 +740,7 @@ export default function HolidayListPage() {
                       {/* Day Number + Holiday Badge icon */}
                       <div className="flex items-center justify-between w-full">
                         <span
-                          className={`text-xs font-semibold leading-none ${
+                          className={`text-[14px] font-semibold leading-none ${
                             !cell.isCurrentMonth
                               ? 'text-slate-400 font-normal'
                               : isHoliday
@@ -819,36 +898,36 @@ export default function HolidayListPage() {
               </div>
             </div>
 
-            {/* Main Table Card (Image 1 Style with crisp border) */}
-            <div className="border border-slate-300 bg-white shadow-2xs flex flex-col overflow-hidden">
+            {/* Main Table Card */}
+            <div className="border border-slate-300 rounded-[6px] bg-white shadow-2xs flex flex-col overflow-hidden">
               {/* Filter & Search Row */}
-              <div className="p-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-white">
-                <div className="flex flex-wrap items-center gap-2">
+              <div className="p-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5 bg-white">
+                <div className="flex flex-wrap items-center gap-2.5">
                   {/* Category Carousel (< and > arrows with horizontal scroll) */}
-                  <div className="flex items-center gap-1 bg-slate-50 border border-slate-300 rounded p-0.5 shadow-2xs max-w-[280px] sm:max-w-xs">
+                  <div className="flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-[6px] px-1 h-9 shadow-2xs max-w-[300px] sm:max-w-[340px]">
                     <button
                       type="button"
                       onClick={() => handleScrollCategories('left')}
                       title="Scroll categories left"
-                      className="h-6 w-5 rounded border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 flex items-center justify-center text-[10px] font-bold cursor-pointer shrink-0 transition-colors select-none"
+                      className="h-7 w-7 rounded-[5px] border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 flex items-center justify-center text-[11px] font-bold cursor-pointer shrink-0 transition-colors select-none"
                     >
                       &lt;
                     </button>
                     <div
                       ref={tableCategoryCarouselRef}
-                      className="flex items-center gap-1 overflow-x-auto scroll-smooth py-0.5 px-0.5"
+                      className="flex items-center gap-1 overflow-x-auto scroll-smooth px-0.5"
                       style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
                     >
-                      {CATEGORY_OPTIONS.map((cat) => {
+                      {categoryOptions.map((cat) => {
                         const isSelected = selectedCategory === cat
                         return (
                           <button
                             key={cat}
                             type="button"
                             onClick={() => setSelectedCategory(cat)}
-                            className={`px-2 py-0.5 rounded text-[11px] font-semibold whitespace-nowrap transition-all cursor-pointer select-none shrink-0 ${
+                            className={`px-2.5 py-1 rounded-[5px] text-[12px] font-medium whitespace-nowrap transition-all cursor-pointer select-none shrink-0 ${
                               isSelected
-                                ? 'bg-rose-600 text-white shadow-2xs font-bold'
+                                ? 'bg-rose-600 text-white shadow-2xs font-semibold'
                                 : 'text-slate-600 hover:text-slate-900 hover:bg-white'
                             }`}
                           >
@@ -861,7 +940,7 @@ export default function HolidayListPage() {
                       type="button"
                       onClick={() => handleScrollCategories('right')}
                       title="Scroll categories right"
-                      className="h-6 w-5 rounded border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 flex items-center justify-center text-[10px] font-bold cursor-pointer shrink-0 transition-colors select-none"
+                      className="h-7 w-7 rounded-[5px] border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 flex items-center justify-center text-[11px] font-bold cursor-pointer shrink-0 transition-colors select-none"
                     >
                       &gt;
                     </button>
@@ -874,7 +953,7 @@ export default function HolidayListPage() {
                       placeholder="Search holiday name..."
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      className="h-7.5 pl-2 pr-6 text-xs rounded border border-slate-300 bg-white text-slate-700 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-slate-800 shadow-2xs w-48"
+                      className="h-9 pl-3 pr-7 text-[13px] rounded-[6px] border border-slate-300 bg-white text-slate-700 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-slate-800 shadow-2xs w-48"
                     />
                     {searchQuery && (
                       <button
@@ -888,13 +967,13 @@ export default function HolidayListPage() {
                   </div>
                 </div>
 
-                {/* Export To Excel Button (Image 1 style: Clean rounded outline with download icon) */}
+                {/* Export To Excel Button */}
                 <button
                   type="button"
                   onClick={handleExportToExcel}
-                  className="h-7.5 px-2.5 py-1 text-xs font-medium rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                  className="h-9 px-3.5 text-[13px] font-medium rounded-[6px] border border-slate-200 bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs"
                 >
-                  <span className="material-symbols-outlined text-[15px] text-slate-600">download</span>
+                  <span className="material-symbols-outlined text-[15px] text-slate-500">download</span>
                   <span>Export to Excel</span>
                 </button>
               </div>
@@ -904,12 +983,12 @@ export default function HolidayListPage() {
                 <table className="w-full text-left border-collapse min-w-[550px]">
                   <thead>
                     <tr className="bg-slate-100/90 border-b border-slate-300 text-xs font-semibold text-slate-700 select-none">
-                      <th className="py-2.5 px-3 w-10 text-center text-slate-500">#</th>
-                      <th className="py-2.5 px-4 w-32 border-l border-slate-200">Date</th>
-                      <th className="py-2.5 px-4 w-28 border-l border-slate-200">Day</th>
-                      <th className="py-2.5 px-4 border-l border-slate-200">Name</th>
-                      <th className="py-2.5 px-4 w-32 border-l border-slate-200">Category</th>
-                      <th className="py-2.5 px-3 w-20 text-center border-l border-slate-200">Actions</th>
+                      <th title="Row serial number" className="py-2.5 px-3 w-10 text-center text-slate-500">#</th>
+                      <th title="Holiday calendar date" className="py-2.5 px-4 w-32 border-l border-slate-200">Date</th>
+                      <th title="Day of the week" className="py-2.5 px-4 w-28 border-l border-slate-200">Day</th>
+                      <th title="Official holiday name" className="py-2.5 px-4 border-l border-slate-200">Name</th>
+                      <th title="Holiday classification (National, Regional, Optional, Restricted)" className="py-2.5 px-4 w-32 border-l border-slate-200">Category</th>
+                      <th title="Edit or delete holiday" className="py-2.5 px-3 w-20 text-center border-l border-slate-200">Actions</th>
                     </tr>
                   </thead>
 
@@ -1038,21 +1117,19 @@ export default function HolidayListPage() {
         </div>
       </div>
 
-      {/* ── 4. Modal: Add From Master List (Republic Day, Independence Day, Gandhi Jayanti) ── */}
-      {showMasterModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-2xs">
-          <div className="w-full max-w-lg bg-white rounded-xl shadow-xl border border-slate-200 overflow-hidden animate-in fade-in duration-150">
+      {/* ── 4. Add Holidays Modal (570px wide, prominent title, aligned inputs, proportionate footer) ── */}
+      {showAddHolidaysModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+          <div className="w-full max-w-[570px] bg-white rounded-[7px] shadow-2xl border border-slate-200 overflow-hidden flex flex-col animate-in fade-in duration-150">
             {/* Modal Header */}
-            <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="material-symbols-outlined text-rose-600 text-[22px]">library_books</span>
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900">Add From Master Holiday List</h3>
-                </div>
+            <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <span className="material-symbols-outlined text-rose-600 text-[22px]">event_available</span>
+                <h3 className="text-[18px] font-bold text-slate-900 tracking-tight">Add Holidays</h3>
               </div>
               <button
                 type="button"
-                onClick={() => setShowMasterModal(false)}
+                onClick={() => setShowAddHolidaysModal(false)}
                 className="text-slate-400 hover:text-slate-600 cursor-pointer text-lg leading-none p-1"
               >
                 ✕
@@ -1060,102 +1137,143 @@ export default function HolidayListPage() {
             </div>
 
             {/* Modal Body */}
-            <div className="p-5 space-y-4 max-h-[60vh] overflow-y-auto">
-              {/* Category Selector to Apply */}
-              <div className="p-3 bg-blue-50/60 rounded-lg border border-blue-200 flex items-center justify-between gap-3">
-                <div className="text-xs text-blue-900">
-                  <span className="font-bold block">Assign Category for Selected:</span>
+            <div className="p-6 space-y-5 max-h-[68vh] overflow-y-auto">
+              {/* Scoped BRANCH & CATEGORY Dropdowns */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-[11.5px] font-medium text-slate-600 uppercase tracking-wider mb-1.5">
+                    Branch {isBranchLocked && <span className="text-slate-400">(Locked)</span>}
+                  </label>
+                  <select
+                    value={modalBranchId}
+                    disabled={isBranchLocked}
+                    onChange={(e) => setModalBranchId(e.target.value)}
+                    className="w-full h-9 px-3 text-[13px] rounded-[6px] border border-slate-300 bg-white text-slate-800 font-medium focus:outline-none focus:ring-1 focus:ring-slate-800 disabled:bg-slate-100 disabled:text-slate-500"
+                  >
+                    {isSuperAdmin && <option value="">All Branches</option>}
+                    {branches.map((b) => (
+                      <option key={b.id} value={String(b.id)}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-                <select
-                  value={masterCategoryToApply}
-                  onChange={(e) => setMasterCategoryToApply(e.target.value)}
-                  className="h-8 pl-2.5 pr-6 text-xs rounded border border-blue-300 bg-white text-slate-800 font-semibold focus:outline-none focus:ring-1 focus:ring-blue-600 shadow-2xs"
-                >
-                  <option value="All">All Categories</option>
-                  <option value="STR-Novotel">STR-Novotel</option>
-                  <option value="STR-Shell">STR-Shell</option>
-                  <option value="STR-SCB">STR-SCB</option>
-                  <option value="Corporate / Fleet">Corporate / Fleet</option>
-                </select>
+
+                <div>
+                  <label className="block text-[11.5px] font-medium text-slate-600 uppercase tracking-wider mb-1.5">
+                    Category {isCategoryLocked && <span className="text-slate-400">(Locked)</span>}
+                  </label>
+                  <select
+                    value={modalCategoryId}
+                    disabled={isCategoryLocked}
+                    onChange={(e) => setModalCategoryId(e.target.value)}
+                    className="w-full h-9 px-3 text-[13px] rounded-[6px] border border-slate-300 bg-white text-slate-800 font-medium focus:outline-none focus:ring-1 focus:ring-slate-800 disabled:bg-slate-100 disabled:text-slate-500"
+                  >
+                    {!isCategoryLocked && <option value="">All Categories</option>}
+                    {filteredModalCategories.map((c) => (
+                      <option key={c.id} value={String(c.id)}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
-              {/* Master Holidays Checklist */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between text-xs text-slate-600 font-semibold px-1">
-                  <span>Available Master Holidays ({MASTER_HOLIDAYS.length})</span>
+              {/* 1. Type name and date */}
+              <div>
+                <label className="block text-[11.5px] font-medium text-slate-600 uppercase tracking-wider mb-1.5">
+                  1. Type name and date
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+                  <input
+                    type="text"
+                    placeholder="Holiday name"
+                    value={modalHolidayName}
+                    onChange={(e) => setModalHolidayName(e.target.value)}
+                    className="sm:col-span-6 h-9 px-3 text-[13px] rounded-[6px] border border-slate-300 bg-white text-slate-800 focus:outline-none focus:ring-1 focus:ring-slate-800"
+                  />
+                  <input
+                    type="date"
+                    value={modalHolidayDate}
+                    onChange={(e) => setModalHolidayDate(e.target.value)}
+                    className="sm:col-span-4 h-9 px-2.5 text-[13px] rounded-[6px] border border-slate-300 bg-white text-slate-800 focus:outline-none focus:ring-1 focus:ring-slate-800"
+                  />
                   <button
                     type="button"
-                    onClick={handleSelectAllMasterItems}
-                    className="text-blue-600 hover:underline cursor-pointer text-[11px]"
+                    onClick={handleAddToPendingList}
+                    className="sm:col-span-2 h-9 px-3 text-[13px] font-medium rounded-[6px] border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer shrink-0"
                   >
-                    Select All
+                    + Add
                   </button>
                 </div>
+              </div>
 
-                <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 bg-white">
-                  {MASTER_HOLIDAYS.map((m) => {
-                    const isChecked = selectedMasterNames.has(m.name)
-                    const isCoreNational =
-                      m.name === 'Republic Day' || m.name === 'Independence Day' || m.name === 'Gandhi Jayanti'
-
-                    return (
-                      <label
-                        key={m.name}
-                        className={`flex items-center justify-between p-3 cursor-pointer hover:bg-slate-50 transition-colors ${
-                          isChecked ? 'bg-blue-50/40' : ''
-                        }`}
-                      >
-                        <div className="flex items-center gap-3">
-                          <input
-                            type="checkbox"
-                            checked={isChecked}
-                            onChange={() => handleToggleMasterItem(m.name)}
-                            className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                          />
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-bold text-slate-900">{m.name}</span>
-                              {isCoreNational && (
-                                <span className="text-[10px] bg-purple-100 text-purple-800 font-bold px-1.5 py-0.2 rounded">
-                                  National
-                                </span>
-                              )}
-                            </div>
-                            <span className="text-[11px] text-slate-500">{m.dateLabel}</span>
-                          </div>
-                        </div>
-
-                        <span className="text-[11px] font-semibold text-slate-400">
-                          {isChecked ? 'Selected' : ''}
-                        </span>
-                      </label>
-                    )
-                  })}
+              {/* 2. Review (N) */}
+              <div>
+                <div className="text-[11.5px] font-medium text-slate-600 uppercase tracking-wider mb-1.5">
+                  2. Review ({pendingHolidays.length})
+                </div>
+                <div className="border border-slate-200 rounded-[6px] overflow-hidden">
+                  <table className="w-full text-left border-collapse text-[13px]">
+                    <thead>
+                      <tr className="bg-slate-100 border-b border-slate-200 text-[12px] font-semibold text-slate-600">
+                        <th className="py-2.5 px-3">Holiday name</th>
+                        <th className="py-2.5 px-3">Date</th>
+                        <th className="py-2.5 px-3 w-14 text-center">Remove</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {pendingHolidays.length === 0 ? (
+                        <tr>
+                          <td colSpan={3} className="py-6 text-center text-[13px] text-slate-400">
+                            Add holidays above to review before issuing.
+                          </td>
+                        </tr>
+                      ) : (
+                        pendingHolidays.map((item) => (
+                          <tr key={item.tempId} className="hover:bg-slate-50">
+                            <td className="py-2.5 px-3 font-medium text-slate-800">{item.name}</td>
+                            <td className="py-2.5 px-3 text-slate-600 whitespace-nowrap">{item.formattedDate}</td>
+                            <td className="py-2.5 px-3 text-center">
+                              <button
+                                type="button"
+                                onClick={() => handleRemovePendingHoliday(item.tempId)}
+                                title="Remove from review list"
+                                className="text-slate-400 hover:text-rose-600 cursor-pointer font-bold"
+                              >
+                                ✕
+                              </button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
                 </div>
               </div>
             </div>
 
             {/* Modal Actions */}
-            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
-              <span className="text-xs text-slate-600 font-medium">
-                {selectedMasterNames.size} holiday(s) selected
+            <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
+              <span className="text-[13px] text-slate-500 font-medium">
+                {pendingHolidays.length} holiday{pendingHolidays.length === 1 ? '' : 's'} ready
               </span>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setShowMasterModal(false)}
-                  className="px-3.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
+                  onClick={() => setShowAddHolidaysModal(false)}
+                  className="h-9 px-4 text-[13px] font-medium rounded-[6px] border border-slate-200 bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
-                  onClick={handleAddFromMasterList}
-                  className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-rose-600 text-white hover:bg-rose-700 transition-colors shadow-2xs cursor-pointer flex items-center gap-1.5"
+                  disabled={isSaving || pendingHolidays.length === 0}
+                  onClick={handleIssueHolidaysToDrivers}
+                  className="h-9 px-5 text-[13px] font-semibold rounded-[6px] bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-50 transition-colors shadow-2xs cursor-pointer flex items-center gap-1.5"
                 >
-                  <span className="material-symbols-outlined text-[15px]">check</span>
-                  <span>Add To Holiday List</span>
+                  <span>{isSaving ? 'Issuing...' : 'Issue to Drivers'}</span>
                 </button>
               </div>
             </div>

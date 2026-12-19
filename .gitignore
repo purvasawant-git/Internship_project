@@ -35,3 +35,5 @@ cloudflared.exe
 
 # logs & temporary files
 *.log
+
+e2e/state.json

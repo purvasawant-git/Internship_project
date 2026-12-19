@@ -2,6 +2,11 @@ import { useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import { apiClient } from '../api/client'
+import {
+  clearAutofillCred,
+  getAutofillCred,
+  saveAutofillCred,
+} from '../utils/autofillCreds'
 
 export default function Login() {
   const { login } = useAuth()
@@ -9,6 +14,8 @@ export default function Login() {
 
   const [credential, setCredential] = useState('')
   const [password, setPassword] = useState('')
+  const [usedAutofill, setUsedAutofill] = useState(false)
+  const [savedAutofill, setSavedAutofill] = useState(() => getAutofillCred())
   const [showPassword, setShowPassword] = useState(false)
   const [rememberMe, setRememberMe] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -49,6 +56,10 @@ export default function Login() {
           must_change_password: !!must_change_password,
         }
         login(access_token, userObj, refresh_token)
+        // Reset 31-day autofill permit only when logging in manually (not via autofill)
+        if (!usedAutofill) {
+          saveAutofillCred(cleanCredential, password.trim())
+        }
 
         if (role === 'branch_admin') {
           navigate('/categories/rides', { replace: true })
@@ -76,8 +87,7 @@ export default function Login() {
   }
 
   return (
-    <div className="min-h-screen bg-[#faf8ff] flex flex-col items-center justify-center px-4 py-10"
-         style={{ fontFamily: "'Open Sans', sans-serif" }}>
+    <div className="min-h-screen bg-[#faf8ff] flex flex-col items-center justify-center px-4 py-10">
       {/* Card */}
       <div className="relative w-full max-w-[460px] mx-auto">
         <div className="bg-white rounded-xl shadow-xl p-8 sm:p-10 flex flex-col items-center">
@@ -127,7 +137,10 @@ export default function Login() {
                   type="email"
                   required
                   value={credential}
-                  onChange={(e) => setCredential(e.target.value)}
+                  onChange={(e) => {
+                    setCredential(e.target.value)
+                    setUsedAutofill(false)
+                  }}
                   placeholder="e.g. admin@autorider.in or admin@rentcarindia.com"
                   className="w-full h-12 pl-11 pr-4 bg-white text-[#131b2e] text-sm rounded-lg shadow-sm border border-[#c4c6ce] placeholder:text-[#c4c6ce] outline-none focus:bg-[#f2f3ff] focus:border-[#476080] transition-all"
                 />
@@ -152,7 +165,10 @@ export default function Login() {
                   type={showPassword ? 'text' : 'password'}
                   required
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => {
+                    setPassword(e.target.value)
+                    setUsedAutofill(false)
+                  }}
                   placeholder="Enter admin password"
                   className="w-full h-12 pl-11 pr-11 bg-white text-[#131b2e] text-sm rounded-lg shadow-sm border border-[#c4c6ce] placeholder:text-[#c4c6ce] outline-none focus:bg-[#f2f3ff] focus:border-[#476080] transition-all"
                 />
@@ -217,8 +233,46 @@ export default function Login() {
               )}
             </button>
 
-            {/* Quick Demo Hint - Dev Mode Only */}
-            {import.meta.env.DEV && (
+            {/* Autofill Previous Password (31-day permit, resets on manual login or password change) */}
+            {savedAutofill && (
+              <div className="w-full mt-2 p-3 rounded-lg bg-slate-50 border border-slate-200 text-left text-xs text-slate-600 flex flex-col gap-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-700 flex items-center gap-1">
+                    <span className="material-symbols-outlined text-[16px] text-slate-500">key</span>
+                    Saved Password ({savedAutofill.daysRemaining}d left)
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCredential(savedAutofill.email)
+                        setPassword(savedAutofill.password)
+                        setUsedAutofill(true)
+                      }}
+                      className="text-[11px] text-[#bb0017] hover:underline font-semibold cursor-pointer"
+                    >
+                      Auto-fill
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearAutofillCred()
+                        setSavedAutofill(null)
+                      }}
+                      className="text-[11px] text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+                <div className="text-[11px] font-mono bg-white px-2 py-1.5 rounded border border-slate-200 truncate">
+                  Email: <strong className="text-slate-800">{savedAutofill.email}</strong>
+                </div>
+              </div>
+            )}
+
+            {/* Quick Demo Hint - Dev Mode Only when no saved autofill */}
+            {import.meta.env.DEV && !savedAutofill && (
               <div className="w-full mt-2 p-3 rounded-lg bg-slate-50 border border-slate-200 text-left text-xs text-slate-600 flex flex-col gap-1.5">
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-slate-700 flex items-center gap-1">
@@ -230,6 +284,7 @@ export default function Login() {
                     onClick={() => {
                       setCredential('admin@autoriders.in')
                       setPassword('Admin@2026')
+                      setUsedAutofill(false)
                     }}
                     className="text-[11px] text-[#bb0017] hover:underline font-medium cursor-pointer"
                   >

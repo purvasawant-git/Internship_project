@@ -145,9 +145,12 @@ class AdminCategoryDetailView(APIView):
                 cat.duty_hours = request.data["duty_hours"]
             elif "working_hours_display" in request.data:
                 cat.duty_hours = parse_working_hours_to_decimal(cat.working_hours_display)
+            if cat.type.upper() == "STR" and cat.reporting_from and cat.duty_hours is not None and "reporting_to" not in request.data:
+                cat.reporting_to = _calc_reporting_to(cat.reporting_from, cat.duty_hours)
             if "is_active" in request.data:
                 new_active = bool(request.data["is_active"])
                 cat.is_active = new_active
+                cat.deactivated_by_branch = False
                 if not new_active:
                     drv_qs = Driver.objects.select_related("user").filter(ride_category=cat, is_active=True)
                     user_ids = list(drv_qs.values_list("user_id", flat=True))

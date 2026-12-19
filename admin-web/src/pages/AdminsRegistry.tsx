@@ -396,13 +396,13 @@ export default function AdminsRegistry() {
           <table className="w-full text-left border-collapse min-w-[950px]">
             <thead>
               <tr className="bg-white border-b border-slate-200 text-[11px] font-semibold text-slate-400 uppercase tracking-wider sticky top-0 z-10">
-                <th className="py-3 px-6">ADMIN</th>
-                <th className="py-3 px-6">OFFICIAL EMAIL</th>
-                <th className="py-3 px-6">MOBILE</th>
-                <th className="py-3 px-6">BRANCH / DEPOT</th>
-                <th className="py-3 px-6">ROLE</th>
-                <th className="py-3 px-6">STATUS</th>
-                <th className="py-3 px-6 text-right sticky right-0 bg-white z-20 shadow-[-4px_0_8px_rgba(0,0,0,0.04)]">ACTIONS</th>
+                <th title="Administrator full name" className="py-3 px-6">ADMIN</th>
+                <th title="Corporate email address used for portal login" className="py-3 px-6">OFFICIAL EMAIL</th>
+                <th title="Contact mobile number" className="py-3 px-6">MOBILE</th>
+                <th title="Assigned branch / depot scope" className="py-3 px-6">BRANCH / DEPOT</th>
+                <th title="RBAC role (Super Admin, Branch Admin, Operator, Payroll Manager, Viewer)" className="py-3 px-6">ROLE</th>
+                <th title="Active or Inactive account status" className="py-3 px-6">STATUS</th>
+                <th title="View, edit permissions/scope, or activate/deactivate admin" className="py-3 px-6 text-right sticky right-0 bg-white z-20 shadow-[-4px_0_8px_rgba(0,0,0,0.04)]">ACTIONS</th>
               </tr>
             </thead>
             <tbody className="text-xs divide-y divide-slate-100">

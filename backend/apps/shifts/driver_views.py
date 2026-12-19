@@ -7,7 +7,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.accounts.authentication import DriverJWTAuthentication
-from apps.attendance.rulebook import evaluate_driver_day_attendance, ist_today, resolve_driver_config
+from apps.chauffeur_management.attendance.rulebook import evaluate_driver_day_attendance, ist_today, resolve_driver_config
 from apps.categories.models import RideCategory
 from apps.core.outbox import emit_outbox_event
 from apps.core.scoping import parse_iso_date

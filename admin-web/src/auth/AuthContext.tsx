@@ -29,49 +29,54 @@ const AuthContext = createContext<AuthContextType | null>(null)
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [token, setToken] = useState<string | null>(() => {
-    const saved = localStorage.getItem('admin_token')
+    // Ensure old persistent localStorage tokens never auto-login across app restarts
+    localStorage.removeItem('admin_token')
+    localStorage.removeItem('admin_refresh_token')
+    localStorage.removeItem('admin_user')
+
+    const saved = sessionStorage.getItem('admin_token')
     if (saved && isTokenExpired(saved)) {
-      localStorage.removeItem('admin_token')
-      localStorage.removeItem('admin_user')
+      sessionStorage.removeItem('admin_token')
+      sessionStorage.removeItem('admin_user')
       return null
     }
     return saved
   })
 
   const [user, setUser] = useState<AuthUser | null>(() => {
-    const savedToken = localStorage.getItem('admin_token')
+    const savedToken = sessionStorage.getItem('admin_token')
     if (savedToken && isTokenExpired(savedToken)) {
       return null
     }
-    const saved = localStorage.getItem('admin_user')
+    const saved = sessionStorage.getItem('admin_user')
     return saved ? JSON.parse(saved) : null
   })
 
   const login = (newToken: string, newUser: AuthUser, refreshToken?: string) => {
-    localStorage.setItem('admin_token', newToken)
+    sessionStorage.setItem('admin_token', newToken)
     if (refreshToken) {
-      localStorage.setItem('admin_refresh_token', refreshToken)
+      sessionStorage.setItem('admin_refresh_token', refreshToken)
     }
-    localStorage.setItem('admin_user', JSON.stringify(newUser))
+    sessionStorage.setItem('admin_user', JSON.stringify(newUser))
     setToken(newToken)
     setUser(newUser)
   }
 
   const logout = useCallback(() => {
-    const refreshToken = localStorage.getItem('admin_refresh_token')
-    const currentAccess = localStorage.getItem('admin_token')
+    const refreshToken = sessionStorage.getItem('admin_refresh_token')
+    const currentAccess = sessionStorage.getItem('admin_token')
     if (refreshToken && currentAccess && !isTokenExpired(currentAccess)) {
       apiClient.post('/v1/admin/auth/logout', { refresh_token: refreshToken }).catch(() => {})
     }
-    localStorage.removeItem('admin_token')
-    localStorage.removeItem('admin_refresh_token')
-    localStorage.removeItem('admin_user')
+    sessionStorage.removeItem('admin_token')
+    sessionStorage.removeItem('admin_refresh_token')
+    sessionStorage.removeItem('admin_user')
     setToken(null)
     setUser(null)
   }, [])
 
   const refreshUser = useCallback(async () => {
-    const currentToken = localStorage.getItem('admin_token')
+    const currentToken = sessionStorage.getItem('admin_token')
     if (!currentToken || isTokenExpired(currentToken)) {
       return
     }
@@ -82,7 +87,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           ...res.data,
           username: res.data.name || res.data.username || 'Admin User',
         }
-        localStorage.setItem('admin_user', JSON.stringify(updated))
+        sessionStorage.setItem('admin_user', JSON.stringify(updated))
         setUser(updated)
       }
     } catch {
@@ -103,7 +108,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       refreshUser()
     }
     const handleFocus = () => {
-      const savedToken = localStorage.getItem('admin_token')
+      const savedToken = sessionStorage.getItem('admin_token')
       if (savedToken && !isTokenExpired(savedToken)) {
         refreshUser()
       }

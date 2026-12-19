@@ -446,14 +446,24 @@ export default function CategoriesManager() {
         `Are you sure you want to deactivate branch "${branch.name}"?\n\nDeactivating this branch will automatically deactivate all ride categories and drivers assigned to it, and revoke their mobile app sessions.`
       )
       if (!confirmed) return
+    } else {
+      const confirmed = window.confirm(
+        `Activating branch "${branch.name}" will also restore the categories and drivers that were deactivated with it.`
+      )
+      if (!confirmed) return
     }
     try {
-      await apiClient.put(`/v1/admin/branches/${branch.id}`, { is_active: nextStatus })
+      const res = await apiClient.put(`/v1/admin/branches/${branch.id}`, { is_active: nextStatus })
       setBranches((prev) =>
         prev.map((b) => (b.id === branch.id ? { ...b, is_active: nextStatus } : b))
       )
+      const rc = res.data?.restored_categories ?? 0
+      const rd = res.data?.restored_drivers ?? 0
+      const restoreNote = nextStatus && (rc > 0 || rd > 0)
+        ? ` Restored ${rc} categories and ${rd} drivers.`
+        : ''
       showToast(
-        `Branch "${branch.name}" ${nextStatus ? 'activated' : 'deactivated'}!`,
+        `Branch "${branch.name}" ${nextStatus ? 'activated' : 'deactivated'}!${restoreNote}`,
         'success'
       )
       loadData()
@@ -489,7 +499,7 @@ export default function CategoriesManager() {
         r.branch_name,
         `${r.reporting_from} - ${r.reporting_to}`,
         r.working_hours_display,
-        `"${r.allowances.map((a) => `${a.name} ₹${a.amount}`).join(', ')}"`,
+        `"${(Array.isArray(r.allowances) ? r.allowances.map((a) => `${a.name} ₹${a.amount}`) : r.allowances && typeof r.allowances === 'object' ? Object.entries(r.allowances).map(([k, v]) => `${k} ₹${v}`) : []).join(', ')}"`,
         r.is_active ? 'Active' : 'Inactive',
       ])
       const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n')
@@ -628,15 +638,15 @@ export default function CategoriesManager() {
             <table className="w-full text-left border-collapse min-w-[850px]">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase tracking-wider sticky top-0 z-10">
-                  <th className="py-3 px-6 w-14">#</th>
-                  <th className="py-3 px-6">CATEGORY NAME</th>
-                  <th className="py-3 px-6">TYPE</th>
-                  <th className="py-3 px-6">BRANCH</th>
-                  <th className="py-3 px-6">REPORTING</th>
-                  <th className="py-3 px-6">WORKING HOURS</th>
-                  <th className="py-3 px-6">ALLOWANCES</th>
-                  <th className="py-3 px-6">STATUS</th>
-                  <th className="py-3 px-6 text-right sticky right-0 bg-slate-50 z-20 shadow-[-4px_0_8px_rgba(0,0,0,0.04)]">
+                  <th title="Row serial number" className="py-3 px-6 w-14">#</th>
+                  <th title="Ride category name (Corporate or STR- Client)" className="py-3 px-6">CATEGORY NAME</th>
+                  <th title="Category type: Corporate or STR (Short Term Rental)" className="py-3 px-6">TYPE</th>
+                  <th title="Depot / branch this category belongs to" className="py-3 px-6">BRANCH</th>
+                  <th title="Scheduled reporting window (for STR categories)" className="py-3 px-6">REPORTING</th>
+                  <th title="Standard daily duty hours" className="py-3 px-6">WORKING HOURS</th>
+                  <th title="Configured duty / overtime allowances" className="py-3 px-6">ALLOWANCES</th>
+                  <th title="Active or Inactive category status" className="py-3 px-6">STATUS</th>
+                  <th title="Edit or activate/deactivate category" className="py-3 px-6 text-right sticky right-0 bg-slate-50 z-20 shadow-[-4px_0_8px_rgba(0,0,0,0.04)]">
                     ACTIONS
                   </th>
                 </tr>
@@ -771,10 +781,10 @@ export default function CategoriesManager() {
             <table className="w-full text-left border-collapse min-w-[750px]">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase tracking-wider sticky top-0 z-10">
-                  <th className="py-3 px-6 w-16">#</th>
-                  <th className="py-3 px-6">BRANCH NAME</th>
-                  <th className="py-3 px-6">STATUS</th>
-                  <th className="py-3 px-6 text-right sticky right-0 bg-slate-50 z-20 shadow-[-4px_0_8px_rgba(0,0,0,0.04)]">
+                  <th title="Row serial number" className="py-3 px-6 w-16">#</th>
+                  <th title="Branch / depot name (stored uppercase)" className="py-3 px-6">BRANCH NAME</th>
+                  <th title="Active or Inactive branch status" className="py-3 px-6">STATUS</th>
+                  <th title="Edit or activate/deactivate branch (cascades to categories & drivers)" className="py-3 px-6 text-right sticky right-0 bg-slate-50 z-20 shadow-[-4px_0_8px_rgba(0,0,0,0.04)]">
                     ACTIONS
                   </th>
                 </tr>
@@ -841,7 +851,7 @@ export default function CategoriesManager() {
           Matches Lane 2 & Exact UI in Image 8 and Image 9
       ────────────────────────────────────────────────────────────────────────── */}
       {showAddModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
           <div className="bg-white w-full max-w-xl rounded-2xl border border-slate-200 shadow-2xl overflow-hidden p-6 sm:p-7 flex flex-col gap-6 my-auto">
             
             {/* ── CARD 1: Choose the category type (Image 8) ── */}
@@ -1283,7 +1293,7 @@ export default function CategoriesManager() {
           EDIT RIDE CATEGORY MODAL (Matches Lane 3)
       ────────────────────────────────────────────────────────────────────────── */}
       {editingCategory && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
           <div className="bg-white w-full max-w-3xl rounded-2xl border border-slate-200 shadow-2xl overflow-hidden p-6 sm:p-7 flex flex-col gap-6 my-auto">
             {/* Top Bar: Title on left, locked Type & Branch on right */}
             <div className="flex items-start justify-between">
@@ -1560,7 +1570,7 @@ export default function CategoriesManager() {
 
       {/* ── Add Branch Modal ── */}
       {showBranchModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-4 animate-in fade-in duration-150">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 sm:p-4 animate-in fade-in duration-150">
           <div className="bg-white w-full max-w-sm rounded-2xl border border-slate-200 shadow-2xl overflow-hidden p-6 flex flex-col gap-4">
             <h3 className="text-base font-bold text-slate-900">Add Branch Depot</h3>
             <form onSubmit={handleCreateBranchSubmit} className="flex flex-col gap-4">

@@ -7,7 +7,7 @@ from rest_framework.views import APIView
 
 from apps.accounts.authentication import AdminJWTAuthentication
 from apps.accounts.rbac import RBACPermission, get_allowed_branches, has_perm, is_branch_allowed
-from apps.attendance.rulebook import evaluate_driver_day_attendance
+from apps.chauffeur_management.attendance.rulebook import evaluate_driver_day_attendance
 from apps.audit.models import AuditLog
 from apps.core.outbox import emit_outbox_event
 from apps.core.scoping import apply_branch_and_category_scope, parse_iso_date, parse_pagination

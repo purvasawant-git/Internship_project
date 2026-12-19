@@ -2,6 +2,15 @@ import React from 'react'
 import type { AttendanceDriverItem, AttendanceStatus, AttendanceShiftDetail } from '../../types/attendance'
 import { getTodayIst } from '../../utils/dateUtils'
 
+function formatHHMM(val?: string | null): string {
+  if (!val) return '-'
+  const isoMatch = val.match(/T(\d{2}:\d{2})/)
+  if (isoMatch) return isoMatch[1]
+  const hmMatch = val.match(/^(\d{2}:\d{2})/)
+  if (hmMatch) return hmMatch[1]
+  return val
+}
+
 interface AttendanceDriverBlockProps {
   driver: AttendanceDriverItem
   isExpanded: boolean
@@ -124,20 +133,19 @@ export const AttendanceDriverBlock = React.memo(function AttendanceDriverBlock({
   // Days array for the month (1..31)
   const daysList = Object.values(driver.days).sort((a, b) => a.day - b.day)
 
-  const handleSlotClick = (dateStr: string, rowKey: AttendanceStatus, isFuture: boolean) => {
-    // 1. Always select day to update dynamic shift details in Row 2
+  const handleSlotClick = (dateStr: string) => {
+    // Single click: only select day to view shift details
     onSelectDay(driver.id, dateStr)
+  }
 
-    // 2. If user can edit and date is not future, toggle or set status directly
-    if (canEdit && !isFuture) {
-      const currentDayStatus = driver.days[dateStr]?.status ?? null
-      if (currentDayStatus === rowKey) {
-        // Toggle off (unmark)
-        onStatusSlotClick(driver.id, dateStr, null)
-      } else {
-        // Set to clicked row's status
-        onStatusSlotClick(driver.id, dateStr, rowKey)
-      }
+  const handleSlotDoubleClick = (dateStr: string, rowKey: AttendanceStatus, isFuture: boolean) => {
+    onSelectDay(driver.id, dateStr)
+    if (!canEdit || isFuture) return
+    const currentDayStatus = driver.days[dateStr]?.status ?? null
+    if (currentDayStatus === rowKey) {
+      onStatusSlotClick(driver.id, dateStr, null)
+    } else {
+      onStatusSlotClick(driver.id, dateStr, rowKey)
     }
   }
 
@@ -198,9 +206,6 @@ export const AttendanceDriverBlock = React.memo(function AttendanceDriverBlock({
             <div className="font-bold text-slate-900 text-[13px] tracking-wide uppercase leading-tight truncate" title={driver.name}>
               {driver.name}
             </div>
-            <div className="text-[11px] text-slate-500 font-medium leading-none mt-0.5">
-              ID #{driver.id}
-            </div>
           </div>
         </div>
 
@@ -210,7 +215,7 @@ export const AttendanceDriverBlock = React.memo(function AttendanceDriverBlock({
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-x-4 gap-y-2 items-center">
             {/* Col 1: mob no. */}
             <div>
-              <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider leading-none mb-1">
+              <div title="Driver registered mobile number" className="text-[10px] font-bold text-slate-400 uppercase tracking-wider leading-none mb-1">
                 Mob No.
               </div>
               <div className="text-xs font-semibold text-slate-800 tabular-nums leading-none">
@@ -220,7 +225,7 @@ export const AttendanceDriverBlock = React.memo(function AttendanceDriverBlock({
 
             {/* Col 2: branch */}
             <div>
-              <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider leading-none mb-1">
+              <div title="Assigned branch / depot" className="text-[10px] font-bold text-slate-400 uppercase tracking-wider leading-none mb-1">
                 Branch
               </div>
               <div className="text-xs font-semibold text-slate-800 uppercase leading-none truncate" title={driver.branch_name}>
@@ -230,7 +235,7 @@ export const AttendanceDriverBlock = React.memo(function AttendanceDriverBlock({
 
             {/* Col 3: cooridinate in */}
             <div>
-              <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider leading-none mb-1">
+              <div title="GPS coordinates captured at Punch In" className="text-[10px] font-bold text-slate-400 uppercase tracking-wider leading-none mb-1">
                 Coordinate In
               </div>
               <div className="text-[11px] font-mono text-slate-700 leading-tight">
@@ -240,17 +245,17 @@ export const AttendanceDriverBlock = React.memo(function AttendanceDriverBlock({
 
             {/* Col 4: punch in */}
             <div>
-              <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider leading-none mb-1">
+              <div title="Shift start time (HH:MM)" className="text-[10px] font-bold text-slate-400 uppercase tracking-wider leading-none mb-1">
                 Punch In {selectedDayLabel ? `(${selectedDayLabel})` : ''}
               </div>
               <div className="text-xs font-medium text-slate-800 tabular-nums leading-none">
-                {isNoShiftForSelectedDay ? 'No shift' : displayedShift?.punch_in_at || '-'}
+                {isNoShiftForSelectedDay ? 'No shift' : formatHHMM(displayedShift?.punch_in_at)}
               </div>
             </div>
 
             {/* Col 5: total hour */}
             <div>
-              <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider leading-none mb-1">
+              <div title="Total worked hours for the selected day's shift(s)" className="text-[10px] font-bold text-slate-400 uppercase tracking-wider leading-none mb-1">
                 Total Hour
               </div>
               <div className="text-xs font-bold text-slate-900 tabular-nums leading-none">
@@ -266,7 +271,7 @@ export const AttendanceDriverBlock = React.memo(function AttendanceDriverBlock({
             {/* Col 6: status + edit button beside it */}
             <div className="flex items-center justify-between gap-1.5">
               <div className="min-w-0">
-                <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider leading-none mb-1">
+                <div title="Attendance status for the selected day" className="text-[10px] font-bold text-slate-400 uppercase tracking-wider leading-none mb-1">
                   Status
                 </div>
                 <div>
@@ -371,17 +376,17 @@ export const AttendanceDriverBlock = React.memo(function AttendanceDriverBlock({
 
             {/* Col 4: punch out (strictly below punch in) */}
             <div>
-              <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider leading-none mb-1">
+              <div title="Shift end time (HH:MM)" className="text-[10px] font-bold text-slate-400 uppercase tracking-wider leading-none mb-1">
                 Punch Out
               </div>
               <div className="text-xs font-medium text-slate-800 tabular-nums leading-none">
-                {isNoShiftForSelectedDay ? '-' : displayedShift?.punch_out_at || '-'}
+                {isNoShiftForSelectedDay ? '-' : formatHHMM(displayedShift?.punch_out_at)}
               </div>
             </div>
 
             {/* Col 5: extra hour (strictly below total hour) */}
             <div>
-              <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider leading-none mb-1">
+              <div title="Overtime hours worked beyond scheduled duty hours" className="text-[10px] font-bold text-slate-400 uppercase tracking-wider leading-none mb-1">
                 Extra Hour
               </div>
               <div className="text-xs font-semibold text-slate-700 tabular-nums leading-none">
@@ -392,7 +397,7 @@ export const AttendanceDriverBlock = React.memo(function AttendanceDriverBlock({
             {/* Col 6: gps (strictly below status) + review reason (strictly below edit option) */}
             <div className="flex items-center justify-between gap-1.5">
               <div>
-                <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider leading-none mb-1">
+                <div title="GPS verification status (OK or FLAGGED)" className="text-[10px] font-bold text-slate-400 uppercase tracking-wider leading-none mb-1">
                   GPS
                 </div>
                 <div>
@@ -443,7 +448,9 @@ export const AttendanceDriverBlock = React.memo(function AttendanceDriverBlock({
               · MONTHLY ATTENDANCE (STATUS ROWS)
             </span>
             <span className="text-[11px] text-stone-500 hidden sm:inline">
-              Click any slot to mark or toggle status & inspect shift details
+              {canEdit
+                ? 'Click any date to view shift · Double-click a slot to edit status'
+                : 'Click any date to inspect shift details'}
             </span>
           </div>
 
@@ -463,7 +470,8 @@ export const AttendanceDriverBlock = React.memo(function AttendanceDriverBlock({
                     return (
                       <div
                         key={d.date}
-                        className={`w-7 sm:w-8 text-center text-[11px] font-bold ${
+                        onClick={() => handleSlotClick(d.date)}
+                        className={`w-7 sm:w-8 text-center text-[11px] font-bold cursor-pointer select-none ${
                           isSunday
                             ? isSelected
                               ? 'text-blue-600 underline decoration-2'
@@ -472,7 +480,7 @@ export const AttendanceDriverBlock = React.memo(function AttendanceDriverBlock({
                             ? 'text-[#BB0017] underline decoration-2'
                             : 'text-slate-500'
                         }`}
-                        title={`Day ${d.day} (${d.date})${isSunday ? ' - Sunday' : ''}`}
+                        title={`Day ${d.day} (${d.date})${isSunday ? ' - Sunday' : ''} — Click to view shift`}
                       >
                         {d.day}
                       </div>
@@ -514,13 +522,14 @@ export const AttendanceDriverBlock = React.memo(function AttendanceDriverBlock({
                             <button
                               type="button"
                               disabled={isFuture}
-                              onClick={() => handleSlotClick(d.date, row.key, isFuture)}
+                              onClick={() => handleSlotClick(d.date)}
+                              onDoubleClick={() => handleSlotDoubleClick(d.date, row.key, isFuture)}
                               title={
                                 isFuture
                                   ? `Day ${d.day} (Future date)`
                                   : isMatch
-                                  ? `Day ${d.day}: ${row.label}${d.note ? ` (${d.note})` : ''}. Click to unmark`
-                                  : `Day ${d.day}: Click to mark ${row.label} and view shift`
+                                  ? `Day ${d.day}: ${row.label}${d.note ? ` (${d.note})` : ''}. Click to view shift${canEdit ? '; double-click to unmark' : ''}`
+                                  : `Day ${d.day}: Click to view shift${canEdit ? `; double-click to mark ${row.label}` : ''}`
                               }
                               className={`w-full h-full rounded-md sm:rounded-lg flex items-center justify-center text-xs font-bold transition-all ${
                                 isFuture

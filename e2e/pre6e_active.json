@@ -1,0 +1,111 @@
+{
+  "branches": {
+    "1": {
+      "name": "Mumbai Central",
+      "is_active": true
+    },
+    "2": {
+      "name": "Pune Hinjewadi",
+      "is_active": true
+    },
+    "3": {
+      "name": "Delhi Aerocity",
+      "is_active": true
+    },
+    "4": {
+      "name": "Bengaluru Whitefield",
+      "is_active": true
+    },
+    "5": {
+      "name": "Hyderabad Hitech City",
+      "is_active": true
+    },
+    "9": {
+      "name": "UITEST DEPOT",
+      "is_active": true
+    }
+  },
+  "categories": {
+    "1": {
+      "name": "Mumbai Central - STR",
+      "branch_id": 1,
+      "is_active": true
+    },
+    "2": {
+      "name": "Mumbai Central - Corporate",
+      "branch_id": 1,
+      "is_active": true
+    },
+    "3": {
+      "name": "Pune Hinjewadi - STR",
+      "branch_id": 2,
+      "is_active": true
+    },
+    "4": {
+      "name": "Pune Hinjewadi - Corporate",
+      "branch_id": 2,
+      "is_active": true
+    },
+    "5": {
+      "name": "Delhi Aerocity - STR",
+      "branch_id": 3,
+      "is_active": true
+    },
+    "6": {
+      "name": "Delhi Aerocity - Corporate",
+      "branch_id": 3,
+      "is_active": true
+    },
+    "7": {
+      "name": "Bengaluru Whitefield - STR",
+      "branch_id": 4,
+      "is_active": true
+    },
+    "8": {
+      "name": "Bengaluru Whitefield - Corporate",
+      "branch_id": 4,
+      "is_active": true
+    },
+    "9": {
+      "name": "Hyderabad Hitech City - STR",
+      "branch_id": 5,
+      "is_active": true
+    },
+    "10": {
+      "name": "Hyderabad Hitech City - Corporate",
+      "branch_id": 5,
+      "is_active": true
+    },
+    "15": {
+      "name": "STR- UITEST CLIENT",
+      "branch_id": 9,
+      "is_active": true
+    }
+  },
+  "drivers_per_branch": {
+    "1": {
+      "active": 6,
+      "inactive": 0
+    },
+    "2": {
+      "active": 6,
+      "inactive": 0
+    },
+    "3": {
+      "active": 6,
+      "inactive": 0
+    },
+    "4": {
+      "active": 6,
+      "inactive": 0
+    },
+    "5": {
+      "active": 6,
+      "inactive": 0
+    },
+    "9": {
+      "active": 1,
+      "inactive": 0
+    }
+  }
+}

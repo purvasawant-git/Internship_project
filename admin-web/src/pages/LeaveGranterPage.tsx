@@ -25,7 +25,7 @@ export interface LeaveGrantBatch {
 const INITIAL_BATCHES: LeaveGrantBatch[] = []
 
 const GRANT_TYPE_OPTIONS = ['All', 'Monthly', 'Yearly', 'Ad-hoc']
-const LEAVE_TYPE_OPTIONS = ['All', 'Privilege Leave', 'Casual Leave', 'Sick Leave', 'Earned Leave']
+const LEAVE_TYPE_OPTIONS = ['All', 'Casual Leave', 'Sick Leave', 'Half Day']
 const PERIOD_OPTIONS = [
   'Jan 2024 - Dec 2024',
   'Jan 2025 - Dec 2025',
@@ -48,7 +48,7 @@ export default function LeaveGranterPage() {
   // Modal State
   const [showGrantModal, setShowGrantModal] = useState<boolean>(false)
   const [grantForm, setGrantForm] = useState({
-    leaveType: 'Privilege Leave',
+    leaveType: 'Casual Leave',
     frequency: 'Monthly',
     periodMonth: "Jan'26",
     days: 1,
@@ -259,20 +259,16 @@ export default function LeaveGranterPage() {
             </select>
           </div>
 
-          {/* Employee */}
+          {/* Search Employee */}
           <div className="relative">
-            <select
-              value={selectedEmployee}
-              onChange={(e) => setSelectedEmployee(e.target.value)}
-              className="h-8 pl-2.5 pr-7 text-xs rounded-lg border border-slate-200 bg-white text-slate-700 font-medium hover:border-slate-300 focus:outline-none focus:ring-1 focus:ring-slate-800 cursor-pointer shadow-2xs"
-            >
-              <option value="All">Employee: All</option>
-              <option value="T0031">Rajeev Dixit (T0031)</option>
-              <option value="T0046">Dinesh Babu (T0046)</option>
-              <option value="T0033">Manoj Biradari (T0033)</option>
-              <option value="AR-DRV-1021">Ramesh Patel (AR-DRV-1021)</option>
-              <option value="AR-DRV-1054">Suresh Sharma (AR-DRV-1054)</option>
-            </select>
+            <input
+              type="text"
+              value={selectedEmployee === 'All' ? '' : selectedEmployee}
+              onChange={(e) => setSelectedEmployee(e.target.value || 'All')}
+              placeholder="Search employee name or ID..."
+              title="Search employees in granted batches"
+              className="h-9 px-3 text-[13px] rounded-[6px] border border-slate-300 bg-white text-slate-700 font-medium focus:outline-none focus:ring-1 focus:ring-slate-800 shadow-2xs w-56"
+            />
           </div>
         </div>
 
@@ -280,6 +276,7 @@ export default function LeaveGranterPage() {
         <button
           type="button"
           onClick={() => setShowGrantModal(true)}
+          title="Grant leave credits to selected chauffeurs in bulk"
           className="h-8 px-4 py-1 text-xs font-semibold rounded-lg border border-blue-600 text-blue-600 hover:bg-blue-50 transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs"
         >
           <span>Grant Leave</span>
@@ -291,13 +288,13 @@ export default function LeaveGranterPage() {
         <div className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden min-w-[850px]">
           {/* Main Table Column Headers */}
           <div className="grid grid-cols-12 bg-slate-100/90 border-b border-slate-200 text-xs font-semibold text-slate-700 py-2.5 px-4 select-none">
-            <div className="col-span-1 text-center">#</div>
-            <div className="col-span-2 border-l border-slate-200/80 pl-4">Employee No</div>
-            <div className="col-span-4 border-l border-slate-200/80 pl-4">Employee Name</div>
-            <div className="col-span-2 border-l border-slate-200/80 pl-4">Status</div>
-            <div className="col-span-1 border-l border-slate-200/80 pl-4">Joining Date</div>
-            <div className="col-span-1 border-l border-slate-200/80 text-center">Days</div>
-            <div className="col-span-1 border-l border-slate-200/80 text-center">Actions</div>
+            <div title="Row serial number" className="col-span-1 text-center">#</div>
+            <div title="Chauffeur employee ID / code" className="col-span-2 border-l border-slate-200/80 pl-4">Employee No</div>
+            <div title="Chauffeur full name" className="col-span-4 border-l border-slate-200/80 pl-4">Employee Name</div>
+            <div title="Current employment / active status" className="col-span-2 border-l border-slate-200/80 pl-4">Status</div>
+            <div title="Chauffeur joining date" className="col-span-1 border-l border-slate-200/80 pl-4">Joining Date</div>
+            <div title="Number of leave days granted in this batch" className="col-span-1 border-l border-slate-200/80 text-center">Days</div>
+            <div title="Remove individual grant record" className="col-span-1 border-l border-slate-200/80 text-center">Actions</div>
           </div>
 
           {/* Batches List */}
@@ -420,7 +417,7 @@ export default function LeaveGranterPage() {
 
       {/* ── Modal: Grant Leave ── */}
       {showGrantModal && (
-        <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in duration-150">
+        <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md p-5 flex flex-col gap-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2">
@@ -444,10 +441,9 @@ export default function LeaveGranterPage() {
                   onChange={(e) => setGrantForm({ ...grantForm, leaveType: e.target.value })}
                   className="w-full h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-slate-800"
                 >
-                  <option value="Privilege Leave">Privilege Leave (PL)</option>
                   <option value="Casual Leave">Casual Leave (CL)</option>
                   <option value="Sick Leave">Sick Leave (SL)</option>
-                  <option value="Earned Leave">Earned Leave (EL)</option>
+                  <option value="Half Day">Half Day (0.5d)</option>
                 </select>
               </div>
 

@@ -1,5 +1,5 @@
-import { useState, useMemo } from 'react'
-import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom'
+import { useState, useMemo, useEffect, useRef, type ReactNode } from 'react'
+import { NavLink, useOutlet, useNavigate, useLocation } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import { can } from '../auth/rbac'
 import { ChangePasswordModal } from '../components/common/ChangePasswordModal'
@@ -104,8 +104,8 @@ export default function AppLayout() {
             label: 'Attendance',
             to: '/attendance',
             leafTabs: [
-              { label: 'Attendance', to: '/attendance', visible: canViewAttendance },
               { label: 'Who Is In', to: '/chauffeur/attendance/who-is-in' },
+              { label: 'Attendance', to: '/attendance', visible: canViewAttendance },
               { label: 'Overtime', to: '/chauffeur/attendance/overtime' },
             ],
           },
@@ -114,8 +114,8 @@ export default function AppLayout() {
             to: '/chauffeur/leave/calendar',
             leafTabs: [
               { label: 'Leave Calendar', to: '/chauffeur/leave/calendar' },
-              { label: 'Employee Leave', to: '/chauffeur/leave/employee' },
               { label: 'Leave Granter', to: '/chauffeur/leave/granter' },
+              { label: 'Employee Leave', to: '/chauffeur/leave/employee' },
             ],
           },
           {
@@ -123,6 +123,7 @@ export default function AppLayout() {
             to: '/chauffeur/admin-tools/holidays',
             leafTabs: [
               { label: 'Holiday List', to: '/chauffeur/admin-tools/holidays' },
+              { label: 'Leave', to: '/chauffeur/admin-tools/leave' },
             ],
           },
         ],
@@ -240,9 +241,42 @@ export default function AppLayout() {
     return allModules.find((m) => m.id === activeModuleId) || allModules[0]
   }, [allModules, activeModuleId])
 
-  // On selecting a module from the Left Navig Launcher
+  // ── Session Keep-Alive Tab State & Last-Visited Module Sub-Tab + Scroll ────
+  const currentOutlet = useOutlet()
+  const [visitedOutlets, setVisitedOutlets] = useState<Record<string, ReactNode>>({})
+  const lastUrlByModuleRef = useRef<Record<string, string>>({})
+  const lastUrlByPathnameRef = useRef<Record<string, string>>({})
+  const scrollByPathnameRef = useRef<Record<string, number>>({})
+  const prevPathnameRef = useRef<string>(location.pathname)
+
+  const resolveTargetUrl = (to: string) => lastUrlByPathnameRef.current[to] || to
+
+  useEffect(() => {
+    const prevPath = prevPathnameRef.current
+    if (prevPath !== location.pathname) {
+      scrollByPathnameRef.current[prevPath] = window.scrollY
+      prevPathnameRef.current = location.pathname
+    }
+
+    const fullUrl = `${location.pathname}${location.search}`
+    lastUrlByModuleRef.current[activeModuleId] = fullUrl
+    lastUrlByPathnameRef.current[location.pathname] = fullUrl
+
+    if (currentOutlet) {
+      setVisitedOutlets((prev) => {
+        if (prev[location.pathname]) return prev
+        return { ...prev, [location.pathname]: currentOutlet }
+      })
+    }
+
+    const savedScroll = scrollByPathnameRef.current[location.pathname] ?? 0
+    requestAnimationFrame(() => window.scrollTo(0, savedScroll))
+    window.dispatchEvent(new CustomEvent('tab:activated', { detail: { pathname: location.pathname } }))
+  }, [location.pathname, location.search, activeModuleId, currentOutlet])
+
+  // On selecting a module from the Left Navig Launcher, restore its last-visited sub-tab in this session
   const handleSelectModule = (mod: AppModuleItem) => {
-    navigate(mod.defaultPath)
+    navigate(lastUrlByModuleRef.current[mod.id] || mod.defaultPath)
   }
 
   if (user?.must_change_password) {
@@ -254,7 +288,6 @@ export default function AppLayout() {
       className={`bg-slate-50/60 flex flex-col text-slate-800 ${
         isAttendancePage ? 'h-screen overflow-hidden' : 'min-h-screen'
       }`}
-      style={{ fontFamily: "'Open Sans', sans-serif" }}
     >
       {/* ── Main Navigation Header ── */}
       <header className="fixed top-0 left-0 right-0 z-40 bg-white border-b border-slate-200 shadow-2xs">
@@ -288,6 +321,7 @@ export default function AppLayout() {
               <HorizontalSubTabs
                 activeModuleName={activeModule.name}
                 subTabs={activeModule.subTabs}
+                resolveTargetUrl={resolveTargetUrl}
               />
             </div>
           </div>
@@ -398,7 +432,7 @@ export default function AppLayout() {
                                 return (
                                   <NavLink
                                     key={leaf.to}
-                                    to={leaf.to}
+                                    to={resolveTargetUrl(leaf.to)}
                                     onClick={() => setMobileMenuOpen(false)}
                                     className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs transition-colors ${
                                       isLeafActive
@@ -428,7 +462,7 @@ export default function AppLayout() {
                       return (
                         <NavLink
                           key={sub.label}
-                          to={sub.to || '#'}
+                          to={resolveTargetUrl(sub.to || '#')}
                           onClick={() => setMobileMenuOpen(false)}
                           className={`px-3 py-1.5 text-xs font-medium rounded-lg flex items-center transition-colors ${
                             isDirectActive
@@ -461,13 +495,29 @@ export default function AppLayout() {
         )}
       </header>
 
-      {/* ── Main Page Content ── */}
+      {/* ── Main Page Content (Keep-Alive per visited pathname in this session) ── */}
       <main
         className={`flex-1 pt-14 sm:pt-15 ${
           isAttendancePage ? 'min-h-0 flex flex-col overflow-hidden' : ''
         }`}
       >
-        <Outlet />
+        {Object.entries(visitedOutlets).map(([pathKey, node]) => {
+          const isActive = pathKey === location.pathname
+          return (
+            <div
+              key={pathKey}
+              className={
+                isActive
+                  ? isAttendancePage
+                    ? 'flex-1 min-h-0 flex flex-col'
+                    : 'w-full'
+                  : 'hidden'
+              }
+            >
+              {node}
+            </div>
+          )
+        })}
       </main>
 
       {/* ── Clean Footer ── */}

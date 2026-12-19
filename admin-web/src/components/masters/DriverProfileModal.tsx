@@ -567,6 +567,23 @@ export function DriverProfileModal({
                       </div>
                     </div>
                   </div>
+
+                  {/* Recent Shifts */}
+                  <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs space-y-2.5">
+                    <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">Recent Shifts</h4>
+                    {detail.recent_shifts && detail.recent_shifts.length > 0 ? (
+                      <div className="divide-y divide-slate-100 max-h-40 overflow-y-auto">
+                        {detail.recent_shifts.slice(0, 5).map((s) => (
+                          <div key={s.id} className="py-1.5 flex items-center justify-between text-xs">
+                            <span className="font-mono text-slate-700">{s.business_date} (S{s.shift_no})</span>
+                            <span className="text-slate-500">{s.status}</span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-400">No recent shifts recorded.</p>
+                    )}
+                  </div>
                 </>
               )}
             </>

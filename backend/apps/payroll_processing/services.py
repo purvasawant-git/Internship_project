@@ -5,7 +5,7 @@ from django.db import transaction
 from django.db.models import Sum
 
 from apps.accounts.models import Branch, User
-from apps.attendance.models import AttendanceMaster
+from apps.chauffeur_management.attendance.models import AttendanceMaster
 from apps.core.mongo import get_active_salary_config, get_active_tax_rules
 from apps.drivers.models import Driver, EmployeeProfile
 from apps.payroll_inputs.models import (

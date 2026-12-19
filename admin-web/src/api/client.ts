@@ -23,7 +23,7 @@ export const apiClient = axios.create({
 })
 
 apiClient.interceptors.request.use((config) => {
-  const token = localStorage.getItem('admin_token')
+  const token = sessionStorage.getItem('admin_token')
   if (token) config.headers.Authorization = `Bearer ${token}`
   return config
 })
@@ -44,7 +44,7 @@ apiClient.interceptors.response.use(
       !url.includes('/v1/admin/auth/login') &&
       !url.includes('/v1/admin/auth/refresh')
     ) {
-      const refreshToken = localStorage.getItem('admin_refresh_token')
+      const refreshToken = sessionStorage.getItem('admin_refresh_token')
       if (refreshToken) {
         originalRequest._retry = true
         try {
@@ -54,8 +54,8 @@ apiClient.interceptors.response.use(
               .then((r) => {
                 const newAccess = r.data?.access
                 const newRefresh = r.data?.refresh
-                if (newAccess) localStorage.setItem('admin_token', newAccess)
-                if (newRefresh) localStorage.setItem('admin_refresh_token', newRefresh)
+                if (newAccess) sessionStorage.setItem('admin_token', newAccess)
+                if (newRefresh) sessionStorage.setItem('admin_refresh_token', newRefresh)
                 return newAccess || null
               })
               .finally(() => {
@@ -72,6 +72,9 @@ apiClient.interceptors.response.use(
         }
       }
 
+      sessionStorage.removeItem('admin_token')
+      sessionStorage.removeItem('admin_refresh_token')
+      sessionStorage.removeItem('admin_user')
       localStorage.removeItem('admin_token')
       localStorage.removeItem('admin_refresh_token')
       localStorage.removeItem('admin_user')

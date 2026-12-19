@@ -39,6 +39,7 @@ class RideCategory(models.Model):
     duty_hours = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
     allowances = models.JSONField(null=True, blank=True)
     is_active = models.BooleanField(default=True, db_index=True)
+    deactivated_by_branch = models.BooleanField(default=False)
 
     class Meta:
         db_table = "ride_categories"

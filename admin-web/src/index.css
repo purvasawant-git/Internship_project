@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Open+Sans:ital,wght@0,300..800;1,300..800&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
 @import url('https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200&display=swap');
 @import "tailwindcss";
 
@@ -58,7 +58,7 @@
   --color-on-error:                  #ffffff;
   --color-on-error-container:        #93000a;
 
-  --font-sans: 'Open Sans', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
 }
 
@@ -66,26 +66,26 @@
 *, *::before, *::after { box-sizing: border-box; }
 
 :root {
-  font-family: 'Open Sans', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-sans: 'Open Sans', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
 
 html, body, #root {
   margin: 0;
   padding: 0;
   overscroll-behavior: none;
-  font-family: 'Open Sans', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
 
 body, button, input, select, textarea, optgroup, table, thead, tbody, tfoot, tr, td, th, div, span, p, h1, h2, h3, h4, h5, h6, label {
-  font-family: 'Open Sans', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
 
 .font-mono, code, pre {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace !important;
 }
 
-/* ── Open Sans inside every table throughout the application ── */
+/* ── Inter inside every table throughout the application ── */
 table,
 table th,
 table td,
@@ -93,7 +93,33 @@ table input,
 table select,
 table span,
 table button {
-  font-family: 'Open Sans', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+  font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+}
+
+/* ── Global Consistency: Dropdowns, Inputs & Typography ── */
+@layer base {
+  h1 {
+    font-size: 1.125rem; /* 18px */
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    color: #0f172a;
+  }
+
+  select:not(table select) {
+    height: 36px;
+    font-size: 13px;
+    border-radius: 6px;
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]):not(table input),
+  textarea {
+    font-size: 13px;
+    border-radius: 6px;
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]):not(table input) {
+    height: 36px;
+  }
 }
 
 .material-symbols-outlined {

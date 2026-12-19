@@ -40,3 +40,24 @@ One-way 3-app split (`payroll_inputs` ← `payroll_processing` ← `payroll_publ
 - Show changes as diffs; do not re-explain unchanged code.
 - Never modify migrations that are already applied; create new ones (PostgreSQL 16 + Django migrations are the single schema source of truth).
 - Before editing code in `backend/apps/<x>`, read `backend/apps/<x>/README.md` if present. If your change alters endpoints, rules, or status, update that README and keep it under 60 lines.
+
+## Commands to Run
+- **Databases (Docker):** `cd db_init && docker compose up -d` (PostgreSQL 16, Redis, MongoDB; see `db_init/README.md`).
+- **Backend API:**
+  ```powershell
+  cd c:\Users\Poorva\OneDrive\Desktop\Autoriders\Internship_project\backend
+  .\.venv\Scripts\Activate.ps1
+  python manage.py migrate
+  python manage.py runserver 127.0.0.1:8000
+  ```
+- **Seed Demo Data:** `python manage.py seed_demo_data [--reset] [--seed 42] [--perf]`
+- **Frontend (`admin-web`):** `cd admin-web && npm run dev -- --port 5173` (build: `npm run build`)
+- **E2E (`e2e/`):** `cd e2e && npx playwright test <spec>.spec.js --reporter=list`
+
+## Documentation Index
+- **Roles, Permissions & Master UI RBAC:** [ROLE_PERMISSION_MATRIX.md](ROLE_PERMISSION_MATRIX.md)
+- **Database Schema (PostgreSQL 16 & MongoDB):** [DATABASE_TABLE_CLASSIFICATION_DJANGO.md](DATABASE_TABLE_CLASSIFICATION_DJANGO.md)
+- **Design Decisions:** [DJANGO_DESIGN_DECISIONS.md](DJANGO_DESIGN_DECISIONS.md)
+- **Frontend–Backend Integration Status:** [FRONTEND_BACKEND_INTEGRATION_STATUS.md](FRONTEND_BACKEND_INTEGRATION_STATUS.md)
+- **TO-DO & Known Issues:** [PROJECT_TODO.md](PROJECT_TODO.md)
+- **Backend App Specs (1 `.md` per app):** `backend/apps/{accounts,attendance,audit,categories,core,dashboard,drivers,leaves,live,payroll_inputs,payroll_processing,payroll_published,shifts}/README.md`

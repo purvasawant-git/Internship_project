@@ -1,7 +1,7 @@
 from datetime import datetime, time, timedelta, timezone as dt_timezone
 from decimal import Decimal
 
-from apps.attendance.rulebook import IST, _parse_hhmm, evaluate_driver_day_attendance, resolve_driver_config
+from apps.chauffeur_management.attendance.rulebook import IST, _parse_hhmm, evaluate_driver_day_attendance, resolve_driver_config
 from apps.shifts.models import ShiftPunch, ShiftStatus
 
 

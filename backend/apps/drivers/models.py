@@ -45,6 +45,7 @@ class Driver(models.Model):
     custom_reporting_from = models.CharField(max_length=10, null=True, blank=True)
     custom_reporting_to = models.CharField(max_length=10, null=True, blank=True)
     is_active = models.BooleanField(default=True)
+    deactivated_by_branch = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

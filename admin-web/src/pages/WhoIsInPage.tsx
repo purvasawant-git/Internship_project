@@ -33,11 +33,14 @@ export default function WhoIsInPage() {
   useEffect(() => {
     let active = true
     apiClient
-      .get('/v1/admin/attendance/who-is-in')
+      .get('/v1/admin/attendance/who-is-in', { params: { date: selectedDate } })
       .then((res) => {
         if (!active || !Array.isArray(res.data?.items)) return
         const mapped: WhoIsInDriver[] = res.data.items.map((item: Record<string, unknown>) => {
           const state = String(item.state || 'Absent')
+          const rawIn = item.punch_in_at ? String(item.punch_in_at) : undefined
+          const hhmm = rawIn?.match(/T(\d{2}:\d{2})/)?.[1] || rawIn
+          const oooType = state === 'On Leave' ? 'On Leave' : state === 'Holiday' ? 'Holiday' : undefined
           return {
             id: String(item.driver_id ?? ''),
             name: String(item.name ?? ''),
@@ -45,10 +48,10 @@ export default function WhoIsInPage() {
             category: String(item.category ?? ''),
             branch: String(item.branch ?? ''),
             shift: 'Shift 1',
-            shiftTime: '',
-            punchInTime: item.punch_in_at ? String(item.punch_in_at) : undefined,
-            outOfOfficeType: state === 'On Leave' ? 'On Leave' : undefined,
-            status: state === 'In' || state === 'Out' ? 'On-Time' : state === 'On Leave' ? 'Out of Office' : 'Not Yet In',
+            shiftTime: String(item.shift_time ?? ''),
+            punchInTime: hhmm,
+            outOfOfficeType: oooType,
+            status: state === 'In' || state === 'Out' ? 'On-Time' : oooType ? 'Out of Office' : 'Not Yet In',
           }
         })
         setDrivers(mapped)

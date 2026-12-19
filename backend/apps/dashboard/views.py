@@ -5,11 +5,11 @@ from rest_framework.views import APIView
 
 from apps.accounts.authentication import AdminJWTAuthentication
 from apps.accounts.rbac import RBACPermission, get_allowed_branches, has_perm
-from apps.attendance.models import AttendanceMaster
-from apps.attendance.rulebook import ist_today
+from apps.chauffeur_management.attendance.models import AttendanceMaster
+from apps.chauffeur_management.attendance.rulebook import ist_today
 from apps.core.scoping import apply_branch_and_category_scope
 from apps.drivers.models import Driver
-from apps.leaves.models import DriverLeave
+from apps.chauffeur_management.leave.models import DriverLeave
 from apps.payroll_processing.models import PayrollRun
 from apps.shifts.models import ShiftPunch, ShiftStatus
 from apps.shifts.views import _serialize_shift
