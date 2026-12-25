@@ -1,3 +1,4 @@
+import logging
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from django.db import transaction
@@ -15,8 +16,11 @@ from apps.core.scoping import apply_branch_and_category_scope, parse_iso_date
 from apps.drivers.models import Driver
 from apps.payroll_inputs.models import (
     AllowanceType,
+    ArrearStatus,
+    ClaimStatus,
     DriverLoan,
     DriverSalaryPackage,
+    ExpenseType,
     FinalSettlement,
     HoldStatus,
     InstallmentStatus,
@@ -29,7 +33,17 @@ from apps.payroll_inputs.models import (
     TaxRegimeRule,
     TaxRegimeSettings,
 )
-from apps.payroll_inputs.services import generate_loan_schedule
+from apps.payroll_inputs.services import (
+    generate_loan_schedule,
+    get_duplicate_tax_rule_branches,
+    get_effective_salary_packages_map,
+    parse_effective_month,
+    upsert_effective_salary_package,
+    upsert_effective_tax_rule,
+    validate_pt_slabs,
+)
+
+logger = logging.getLogger(__name__)
 
 
 class PayrollGroupListCreateView(APIView):
@@ -113,190 +127,6 @@ class MongoSalaryConfigView(APIView):
         return Response(doc, status=status.HTTP_201_CREATED)
 
 
-def _serialize_driver_salary(d: Driver, pkg: DriverSalaryPackage | None, mongo_doc: dict | None = None) -> dict:
-    if pkg is not None:
-        basic = float(pkg.basic)
-        hra = float(pkg.hra)
-        convenience = float(pkg.convenience)
-        other_allowance = float(pkg.other_allowance)
-    elif mongo_doc:
-        earnings = (mongo_doc.get("components") or {}).get("earnings") or {}
-        basic = float(earnings.get("basic", 12000))
-        hra = float(earnings.get("hra", 2500))
-        convenience = float(earnings.get("conveyance", earnings.get("convenience", 1600)))
-        other_allowance = float(earnings.get("other_allowance", 5500))
-    else:
-        basic, hra, convenience, other_allowance = 12000.0, 2500.0, 1600.0, 5500.0
-
-    total = round(basic + hra + convenience + other_allowance, 2)
-    return {
-        "driver_id": d.id,
-        "emp_code": f"DRV-{d.id}",
-        "name": d.name,
-        "mobile": d.mobile,
-        "branch_id": d.branch_id,
-        "branch_name": d.branch.name if d.branch_id else "",
-        "category_id": d.ride_category_id,
-        "category_name": d.ride_category.name if d.ride_category_id else "",
-        "basic": basic,
-        "hra": hra,
-        "convenience": convenience,
-        "other_allowance": other_allowance,
-        "total_package": total,
-    }
-
-
-class DriverSalaryListView(APIView):
-    """GET /v1/admin/payroll/salaries — RBAC-scoped driver salary packages."""
-
-    authentication_classes = [AdminJWTAuthentication]
-    permission_classes = [RBACPermission]
-
-    def get(self, request):
-        if not has_perm(request.user, "view_payroll_inputs"):
-            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
-
-        qs = apply_branch_and_category_scope(
-            Driver.objects.select_related("branch", "ride_category", "salary_package")
-            .only(
-                "id",
-                "name",
-                "mobile",
-                "branch_id",
-                "ride_category_id",
-                "branch__name",
-                "ride_category__name",
-                "salary_package__basic",
-                "salary_package__hra",
-                "salary_package__convenience",
-                "salary_package__other_allowance",
-            )
-            .filter(is_active=True),
-            request.user,
-            branch_field="branch_id",
-            category_field="ride_category_id",
-            requested_branch_id=request.query_params.get("branch_id"),
-        )
-        req_cat = request.query_params.get("category_id")
-        if req_cat and str(req_cat).isdigit():
-            qs = qs.filter(ride_category_id=int(req_cat))
-
-        search = (request.query_params.get("search") or "").strip()
-        if search:
-            q_filter = Q(name__icontains=search) | Q(mobile__icontains=search)
-            if search.upper().startswith("DRV-") and search[4:].isdigit():
-                q_filter = q_filter | Q(id=int(search[4:]))
-            elif search.isdigit():
-                q_filter = q_filter | Q(id=int(search))
-            qs = qs.filter(q_filter)
-
-        drivers = list(qs.order_by("name", "id"))
-
-        mongo_by_driver: dict[int, dict] = {}
-        needs_mongo_fallback = any(getattr(d, "salary_package", None) is None for d in drivers)
-        if needs_mongo_fallback and is_mongo_available():
-            try:
-                docs = list(get_mongo_db()["salary_configs"].find({"is_active": True, "scope": "driver"}, {"_id": 0}))
-                for doc in docs:
-                    if doc.get("scope_id") is not None:
-                        mongo_by_driver[int(doc["scope_id"])] = doc
-            except Exception:
-                pass
-
-        items = []
-        for d in drivers:
-            pkg = getattr(d, "salary_package", None)
-            items.append(_serialize_driver_salary(d, pkg, mongo_by_driver.get(d.id)))
-        return Response({"items": items, "total": len(items)})
-
-
-class DriverSalaryDetailView(APIView):
-    """PUT/PATCH /v1/admin/payroll/salaries/<driver_id> — update driver salary package."""
-
-    authentication_classes = [AdminJWTAuthentication]
-    permission_classes = [RBACPermission]
-
-    def put(self, request, driver_id: int):
-        return self._update(request, driver_id)
-
-    def patch(self, request, driver_id: int):
-        return self._update(request, driver_id)
-
-    def _update(self, request, driver_id: int):
-        if not has_perm(request.user, "edit_payroll_inputs"):
-            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
-
-        d = (
-            Driver.objects.select_related("branch", "ride_category", "salary_package")
-            .only(
-                "id",
-                "name",
-                "mobile",
-                "branch_id",
-                "ride_category_id",
-                "branch__name",
-                "ride_category__name",
-                "salary_package__id",
-                "salary_package__basic",
-                "salary_package__hra",
-                "salary_package__convenience",
-                "salary_package__other_allowance",
-            )
-            .filter(id=driver_id)
-            .first()
-        )
-        if (
-            not d
-            or not is_branch_allowed(request.user, d.branch_id)
-            or not is_category_allowed(request.user, d.ride_category_id)
-        ):
-            return Response({"detail": "Driver not found or not permitted."}, status=status.HTTP_404_NOT_FOUND)
-
-        pkg = getattr(d, "salary_package", None)
-        if pkg is None:
-            pkg = DriverSalaryPackage(driver=d)
-        for field_name in ("basic", "hra", "convenience", "other_allowance"):
-            if field_name in request.data:
-                try:
-                    val = Decimal(str(request.data[field_name]))
-                except (InvalidOperation, TypeError, ValueError):
-                    return Response({"detail": f"Invalid {field_name} amount."}, status=status.HTTP_400_BAD_REQUEST)
-                if val < Decimal("0"):
-                    return Response({"detail": f"{field_name} cannot be negative."}, status=status.HTTP_400_BAD_REQUEST)
-                setattr(pkg, field_name, val)
-
-        pkg.updated_by = request.user
-        pkg.save()
-
-        # Best-effort mirror to MongoDB salary_configs when Mongo is online
-        if is_mongo_available():
-            try:
-                total_ctc = float(pkg.basic + pkg.hra + pkg.convenience + pkg.other_allowance)
-                upsert_versioned_rule(
-                    "salary_configs",
-                    "driver",
-                    d.id,
-                    {
-                        "branch_id": d.branch_id,
-                        "monthly_gross_ctc": total_ctc,
-                        "components": {
-                            "earnings": {
-                                "basic": float(pkg.basic),
-                                "hra": float(pkg.hra),
-                                "conveyance": float(pkg.convenience),
-                                "other_allowance": float(pkg.other_allowance),
-                            }
-                        },
-                    },
-                    date.today(),
-                    request.user.id,
-                )
-            except Exception:
-                pass
-
-        return Response(_serialize_driver_salary(d, pkg), status=status.HTTP_200_OK)
-
-
 def _serialize_tax_rule(r: TaxRegimeRule) -> dict:
     return {
         "id": r.id,
@@ -304,10 +134,25 @@ def _serialize_tax_rule(r: TaxRegimeRule) -> dict:
         "branch_name": r.branch.name if r.branch_id else "",
         "branch_state": r.branch_state,
         "regime": r.regime,
-        "pf": {"rate": float(r.pf_rate), "base": r.pf_base},
-        "esic": {"rate": float(r.esic_rate), "base": r.esic_base},
-        "pt": r.pt_config or {"operator": "Greater than", "threshold": 7500, "rate": 2.0, "gender": "Male"},
+        "pf": {
+            "rate": float(r.pf_rate),
+            "empr_rate": float(r.pf_empr_rate) if r.pf_empr_rate is not None else None,
+            "wage_ceiling": float(r.pf_wage_ceiling) if r.pf_wage_ceiling is not None else None,
+            "base": r.pf_base,
+        },
+        "esic": {
+            "rate": float(r.esic_rate),
+            "empr_rate": float(r.esic_empr_rate) if r.esic_empr_rate is not None else None,
+            "wage_ceiling": float(r.esic_wage_ceiling) if r.esic_wage_ceiling is not None else None,
+            "disabled_ceiling": float(r.esic_disabled_ceiling) if r.esic_disabled_ceiling is not None else None,
+            "min_daily_wage_exempt": float(r.esic_min_daily_wage_exempt) if r.esic_min_daily_wage_exempt is not None else None,
+            "base": r.esic_base,
+        },
+        "pt": r.pt_config or {"frequency": "Monthly", "extra_month": "February"},
+        "pt_slabs": r.pt_slabs or [],
         "custom_cols": r.custom_cols or {},
+        "effective_from": r.effective_from.isoformat(),
+        "effective_to": r.effective_to.isoformat() if r.effective_to else None,
         "version": r.version,
         "is_active": r.is_active,
     }
@@ -322,15 +167,15 @@ def _sync_tax_rule_to_mongo(rule: TaxRegimeRule, user_id: int | None) -> None:
             "branch" if rule.branch_id else "global",
             rule.branch_id,
             _serialize_tax_rule(rule),
-            date.today(),
+            rule.effective_from,
             user_id,
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Failed to sync TaxRegimeRule to MongoDB for rule_id=%s: %s", rule.id, exc)
 
 
 class MongoTaxRuleView(APIView):
-    """GET/POST /v1/admin/payroll/tax-rules — PostgreSQL-backed statutory rules + Mongo sync."""
+    """GET/POST /v1/admin/payroll/tax-rules — PostgreSQL effective-dated statutory rules."""
 
     authentication_classes = [AdminJWTAuthentication]
     permission_classes = [RBACPermission]
@@ -339,6 +184,7 @@ class MongoTaxRuleView(APIView):
         if not has_perm(request.user, "view_payroll_inputs"):
             return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
 
+        eff = parse_effective_month(request.query_params.get("effective_from"))
         settings_obj, _ = TaxRegimeSettings.objects.get_or_create(id=1)
 
         if not TaxRegimeRule.objects.filter(is_active=True).exists():
@@ -348,15 +194,27 @@ class MongoTaxRuleView(APIView):
                 TaxRegimeRule.objects.create(
                     branch=b,
                     branch_state=label,
+                    effective_from=date(2025, 1, 1),
                     pt_config={"operator": "Greater than", "threshold": 7500, "rate": 2.0, "gender": "Male"},
                 )
 
-        qs = TaxRegimeRule.objects.select_related("branch").filter(is_active=True).order_by("id")
+        qs = (
+            TaxRegimeRule.objects.select_related("branch")
+            .filter(is_active=True, effective_from__lte=eff)
+            .filter(Q(effective_to__isnull=True) | Q(effective_to__gt=eff))
+            .order_by("id")
+        )
         allowed = get_allowed_branches(request.user)
         if allowed is not None:
             qs = qs.filter(Q(branch_id__in=allowed) | Q(branch_id__isnull=True))
 
+        net_base_rules = [
+            {"id": r.id, "branch_id": r.branch_id, "branch_state": r.branch_state, "pf_base": r.pf_base, "esic_base": r.esic_base}
+            for r in qs
+            if r.pf_base not in ("Gross", "Basic") or r.esic_base not in ("Gross", "Basic")
+        ]
         return Response({
+            "effective_from": eff.isoformat(),
             "settings": {
                 "pf_header": settings_obj.pf_header,
                 "esic_header": settings_obj.esic_header,
@@ -364,6 +222,8 @@ class MongoTaxRuleView(APIView):
                 "custom_columns": settings_obj.custom_columns or [],
             },
             "items": [_serialize_tax_rule(r) for r in qs],
+            "duplicate_branches": get_duplicate_tax_rule_branches(eff),
+            "net_base_rules": net_base_rules,
         })
 
     def post(self, request):
@@ -402,22 +262,46 @@ class MongoTaxRuleView(APIView):
         if not branch_state:
             return Response({"detail": "branch_state is required."}, status=status.HTTP_400_BAD_REQUEST)
 
+        eff = parse_effective_month(request.data.get("effective_from"))
         pf = request.data.get("pf") or {}
         esic = request.data.get("esic") or {}
-        pt = request.data.get("pt") or {"operator": "Greater than", "threshold": 7500, "rate": 2.0, "gender": "Male"}
+        pt = request.data.get("pt") or {"frequency": "Monthly", "extra_month": "February"}
+        pf_base = str(pf.get("base", "Basic")).strip().title()
+        esic_base = str(esic.get("base", "Gross")).strip().title()
+        if pf_base not in ("Gross", "Basic") or esic_base not in ("Gross", "Basic"):
+            return Response({"detail": "PF and ESIC base must be Gross or Basic."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            pt_slabs = validate_pt_slabs(request.data.get("pt_slabs") or [])
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
-        rule = TaxRegimeRule.objects.create(
-            branch=branch_obj,
-            branch_state=branch_state,
-            regime=str(request.data.get("regime") or "New Regime (Sec 115BAC)")[:120],
-            pf_rate=Decimal(str(pf.get("rate", 12.0))),
-            pf_base=str(pf.get("base", "Gross"))[:20],
-            esic_rate=Decimal(str(esic.get("rate", 0.75))),
-            esic_base=str(esic.get("base", "Gross"))[:20],
-            pt_config=pt,
-            custom_cols=request.data.get("custom_cols") or {},
-            updated_by=request.user,
-        )
+        try:
+            rule = upsert_effective_tax_rule(
+                None,
+                eff,
+                {
+                    "branch_id": branch_obj.id if branch_obj else None,
+                    "branch_state": branch_state,
+                    "regime": str(request.data.get("regime") or "New Regime (Sec 115BAC)")[:120],
+                    "pf_rate": Decimal(str(pf.get("rate", 12.0))),
+                    "pf_empr_rate": Decimal(str(pf["empr_rate"])) if pf.get("empr_rate") not in (None, "") else None,
+                    "pf_wage_ceiling": Decimal(str(pf["wage_ceiling"])) if pf.get("wage_ceiling") not in (None, "") else None,
+                    "pf_base": pf_base[:20],
+                    "esic_rate": Decimal(str(esic.get("rate", 0.75))),
+                    "esic_empr_rate": Decimal(str(esic["empr_rate"])) if esic.get("empr_rate") not in (None, "") else None,
+                    "esic_wage_ceiling": Decimal(str(esic["wage_ceiling"])) if esic.get("wage_ceiling") not in (None, "") else Decimal("21000.00"),
+                    "esic_disabled_ceiling": Decimal(str(esic["disabled_ceiling"])) if esic.get("disabled_ceiling") not in (None, "") else None,
+                    "esic_min_daily_wage_exempt": Decimal(str(esic["min_daily_wage_exempt"])) if esic.get("min_daily_wage_exempt") not in (None, "") else Decimal("176.00"),
+                    "esic_base": esic_base[:20],
+                    "pt_config": pt,
+                    "pt_slabs": pt_slabs,
+                    "custom_cols": request.data.get("custom_cols") or {},
+                },
+                request.user,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+
         _sync_tax_rule_to_mongo(rule, request.user.id)
         return Response(_serialize_tax_rule(rule), status=status.HTTP_201_CREATED)
 
@@ -438,48 +322,80 @@ class TaxRuleDetailView(APIView):
         if not has_perm(request.user, "edit_payroll_inputs"):
             return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
 
-        with transaction.atomic():
-            rule = TaxRegimeRule.objects.select_for_update(of=("self",)).select_related("branch").filter(id=rule_id, is_active=True).first()
-            if not rule or (rule.branch_id and not is_branch_allowed(request.user, rule.branch_id)):
-                return Response({"detail": "Tax rule not found or not permitted."}, status=status.HTTP_404_NOT_FOUND)
+        rule = TaxRegimeRule.objects.select_related("branch").filter(id=rule_id, is_active=True).first()
+        if not rule or (rule.branch_id and not is_branch_allowed(request.user, rule.branch_id)):
+            return Response({"detail": "Tax rule not found or not permitted."}, status=status.HTTP_404_NOT_FOUND)
 
-            client_ver = request.data.get("version")
-            if client_ver is not None and int(client_ver) != rule.version:
-                return Response(
-                    {"detail": "This rule was updated by another session. Refresh and try again."},
-                    status=status.HTTP_409_CONFLICT,
-                )
+        updates: dict = {}
+        if "branch_id" in request.data:
+            bid = request.data.get("branch_id")
+            if bid and not is_branch_allowed(request.user, int(bid)):
+                return Response({"detail": "Branch not permitted."}, status=status.HTTP_403_FORBIDDEN)
+            updates["branch_id"] = int(bid) if bid else None
+        if "branch_state" in request.data:
+            updates["branch_state"] = str(request.data["branch_state"]).strip()[:120]
+        if "regime" in request.data:
+            updates["regime"] = str(request.data["regime"]).strip()[:120]
+        if "pf" in request.data and isinstance(request.data["pf"], dict):
+            if "rate" in request.data["pf"]:
+                updates["pf_rate"] = Decimal(str(request.data["pf"]["rate"]))
+            if "empr_rate" in request.data["pf"]:
+                v = request.data["pf"]["empr_rate"]
+                updates["pf_empr_rate"] = Decimal(str(v)) if v not in (None, "") else None
+            if "wage_ceiling" in request.data["pf"]:
+                v = request.data["pf"]["wage_ceiling"]
+                updates["pf_wage_ceiling"] = Decimal(str(v)) if v not in (None, "") else None
+            if "base" in request.data["pf"]:
+                b = str(request.data["pf"]["base"]).strip().title()
+                if b not in ("Gross", "Basic"):
+                    return Response({"detail": "PF base must be Gross or Basic."}, status=status.HTTP_400_BAD_REQUEST)
+                updates["pf_base"] = b[:20]
+        if "esic" in request.data and isinstance(request.data["esic"], dict):
+            if "rate" in request.data["esic"]:
+                updates["esic_rate"] = Decimal(str(request.data["esic"]["rate"]))
+            if "empr_rate" in request.data["esic"]:
+                v = request.data["esic"]["empr_rate"]
+                updates["esic_empr_rate"] = Decimal(str(v)) if v not in (None, "") else None
+            if "wage_ceiling" in request.data["esic"]:
+                v = request.data["esic"]["wage_ceiling"]
+                updates["esic_wage_ceiling"] = Decimal(str(v)) if v not in (None, "") else None
+            if "disabled_ceiling" in request.data["esic"]:
+                v = request.data["esic"]["disabled_ceiling"]
+                updates["esic_disabled_ceiling"] = Decimal(str(v)) if v not in (None, "") else None
+            if "min_daily_wage_exempt" in request.data["esic"]:
+                v = request.data["esic"]["min_daily_wage_exempt"]
+                updates["esic_min_daily_wage_exempt"] = Decimal(str(v)) if v not in (None, "") else None
+            if "base" in request.data["esic"]:
+                b = str(request.data["esic"]["base"]).strip().title()
+                if b not in ("Gross", "Basic"):
+                    return Response({"detail": "ESIC base must be Gross or Basic."}, status=status.HTTP_400_BAD_REQUEST)
+                updates["esic_base"] = b[:20]
+        if "pt_slabs" in request.data:
+            try:
+                updates["pt_slabs"] = validate_pt_slabs(request.data["pt_slabs"] or [])
+            except ValueError as exc:
+                return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        if "pt" in request.data and isinstance(request.data["pt"], dict):
+            updates["pt_config"] = request.data["pt"]
+        if "custom_cols" in request.data and isinstance(request.data["custom_cols"], dict):
+            updates["custom_cols"] = request.data["custom_cols"]
 
-            if "branch_id" in request.data:
-                bid = request.data.get("branch_id")
-                if bid and not is_branch_allowed(request.user, int(bid)):
-                    return Response({"detail": "Branch not permitted."}, status=status.HTTP_403_FORBIDDEN)
-                rule.branch = Branch.objects.filter(id=int(bid)).first() if bid else None
-            if "branch_state" in request.data:
-                rule.branch_state = str(request.data["branch_state"]).strip()[:120]
-            if "regime" in request.data:
-                rule.regime = str(request.data["regime"]).strip()[:120]
-            if "pf" in request.data and isinstance(request.data["pf"], dict):
-                if "rate" in request.data["pf"]:
-                    rule.pf_rate = Decimal(str(request.data["pf"]["rate"]))
-                if "base" in request.data["pf"]:
-                    rule.pf_base = str(request.data["pf"]["base"])[:20]
-            if "esic" in request.data and isinstance(request.data["esic"], dict):
-                if "rate" in request.data["esic"]:
-                    rule.esic_rate = Decimal(str(request.data["esic"]["rate"]))
-                if "base" in request.data["esic"]:
-                    rule.esic_base = str(request.data["esic"]["base"])[:20]
-            if "pt" in request.data and isinstance(request.data["pt"], dict):
-                rule.pt_config = request.data["pt"]
-            if "custom_cols" in request.data and isinstance(request.data["custom_cols"], dict):
-                rule.custom_cols = request.data["custom_cols"]
+        eff = parse_effective_month(request.data.get("effective_from"), default_today=rule.effective_from)
+        try:
+            saved = upsert_effective_tax_rule(
+                rule,
+                eff,
+                updates,
+                request.user,
+                client_version=request.data.get("version"),
+            )
+        except PermissionError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
 
-            rule.version += 1
-            rule.updated_by = request.user
-            rule.save()
-
-        _sync_tax_rule_to_mongo(rule, request.user.id)
-        return Response(_serialize_tax_rule(rule), status=status.HTTP_200_OK)
+        _sync_tax_rule_to_mongo(saved, request.user.id)
+        return Response(_serialize_tax_rule(saved), status=status.HTTP_200_OK)
 
     def delete(self, request, rule_id: int):
         if not has_perm(request.user, "edit_payroll_inputs"):
@@ -494,24 +410,60 @@ class TaxRuleDetailView(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-def _serialize_driver_salary(d: Driver, pkg: DriverSalaryPackage | None, mongo_doc: dict | None = None) -> dict:
+def _sync_salary_package_to_mongo(d: Driver, pkg: DriverSalaryPackage, user_id: int | None) -> None:
+    """Best-effort one-way sync to MongoDB salary_configs (logged on failure, never fails save)."""
+    if not is_mongo_available():
+        return
+    try:
+        total_ctc = float(pkg.basic + pkg.hra + pkg.convenience + pkg.other_allowance)
+        upsert_versioned_rule(
+            "salary_configs",
+            "driver",
+            d.id,
+            {
+                "branch_id": d.branch_id,
+                "monthly_gross_ctc": total_ctc,
+                "components": {
+                    "earnings": {
+                        "basic": float(pkg.basic),
+                        "hra": float(pkg.hra),
+                        "conveyance": float(pkg.convenience),
+                        "other_allowance": float(pkg.other_allowance),
+                    },
+                    "overtime": {
+                        "ot_rate_per_hour": float(pkg.overtime_rate),
+                    },
+                },
+            },
+            pkg.effective_from,
+            user_id,
+        )
+    except Exception as exc:
+        logger.warning("Failed to sync DriverSalaryPackage to MongoDB for driver_id=%s: %s", d.id, exc)
+
+
+def _serialize_driver_salary(d: Driver, pkg: DriverSalaryPackage | None) -> dict:
     if pkg is not None:
+        wage_type = getattr(pkg, "wage_type", "monthly") or "monthly"
         basic = float(pkg.basic)
         hra = float(pkg.hra)
         convenience = float(pkg.convenience)
         other_allowance = float(pkg.other_allowance)
-    elif mongo_doc:
-        earnings = (mongo_doc.get("components") or {}).get("earnings") or {}
-        basic = float(earnings.get("basic", 12000))
-        hra = float(earnings.get("hra", 2500))
-        convenience = float(earnings.get("conveyance", earnings.get("convenience", 1600)))
-        other_allowance = float(earnings.get("other_allowance", 5500))
+        overtime_rate = float(pkg.overtime_rate)
+        salary_missing = Decimal(str(pkg.basic or "0")) <= Decimal("0")
+        eff_from = pkg.effective_from.isoformat()
+        eff_to = pkg.effective_to.isoformat() if pkg.effective_to else None
     else:
-        basic, hra, convenience, other_allowance = 12000.0, 2500.0, 1600.0, 5500.0
+        wage_type = "monthly"
+        basic, hra, convenience, other_allowance, overtime_rate = 0.0, 0.0, 0.0, 0.0, 0.0
+        salary_missing = True
+        eff_from = None
+        eff_to = None
 
     total = round(basic + hra + convenience + other_allowance, 2)
     return {
         "driver_id": d.id,
+        "wage_type": wage_type,
         "emp_code": f"DRV-{d.id}",
         "name": d.name,
         "mobile": d.mobile,
@@ -523,12 +475,16 @@ def _serialize_driver_salary(d: Driver, pkg: DriverSalaryPackage | None, mongo_d
         "hra": hra,
         "convenience": convenience,
         "other_allowance": other_allowance,
+        "overtime_rate": overtime_rate,
         "total_package": total,
+        "salary_missing": salary_missing,
+        "effective_from": eff_from,
+        "effective_to": eff_to,
     }
 
 
 class DriverSalaryListView(APIView):
-    """GET /v1/admin/payroll/salaries — RBAC-scoped driver salary packages."""
+    """GET /v1/admin/payroll/salaries — RBAC-scoped effective-dated driver salary packages."""
 
     authentication_classes = [AdminJWTAuthentication]
     permission_classes = [RBACPermission]
@@ -537,21 +493,10 @@ class DriverSalaryListView(APIView):
         if not has_perm(request.user, "view_payroll_inputs"):
             return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
 
+        eff = parse_effective_month(request.query_params.get("effective_from"))
         qs = apply_branch_and_category_scope(
-            Driver.objects.select_related("branch", "ride_category", "salary_package")
-            .only(
-                "id",
-                "name",
-                "mobile",
-                "branch_id",
-                "ride_category_id",
-                "branch__name",
-                "ride_category__name",
-                "salary_package__basic",
-                "salary_package__hra",
-                "salary_package__convenience",
-                "salary_package__other_allowance",
-            )
+            Driver.objects.select_related("branch", "ride_category")
+            .only("id", "name", "mobile", "branch_id", "ride_category_id", "branch__name", "ride_category__name")
             .filter(is_active=True),
             request.user,
             branch_field="branch_id",
@@ -572,27 +517,13 @@ class DriverSalaryListView(APIView):
             qs = qs.filter(q_filter)
 
         drivers = list(qs.order_by("name", "id"))
-
-        mongo_by_driver: dict[int, dict] = {}
-        needs_mongo_fallback = any(getattr(d, "salary_package", None) is None for d in drivers)
-        if needs_mongo_fallback and is_mongo_available():
-            try:
-                docs = list(get_mongo_db()["salary_configs"].find({"is_active": True, "scope": "driver"}, {"_id": 0}))
-                for doc in docs:
-                    if doc.get("scope_id") is not None:
-                        mongo_by_driver[int(doc["scope_id"])] = doc
-            except Exception:
-                pass
-
-        items = []
-        for d in drivers:
-            pkg = getattr(d, "salary_package", None)
-            items.append(_serialize_driver_salary(d, pkg, mongo_by_driver.get(d.id)))
-        return Response({"items": items, "total": len(items)})
+        pkg_by_driver = get_effective_salary_packages_map([d.id for d in drivers], eff)
+        items = [_serialize_driver_salary(d, pkg_by_driver.get(d.id)) for d in drivers]
+        return Response({"effective_from": eff.isoformat(), "items": items, "total": len(items)})
 
 
 class DriverSalaryDetailView(APIView):
-    """PUT/PATCH /v1/admin/payroll/salaries/<driver_id> — update driver salary package."""
+    """PUT/PATCH /v1/admin/payroll/salaries/<driver_id> — create/update effective-dated salary version."""
 
     authentication_classes = [AdminJWTAuthentication]
     permission_classes = [RBACPermission]
@@ -608,21 +539,8 @@ class DriverSalaryDetailView(APIView):
             return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
 
         d = (
-            Driver.objects.select_related("branch", "ride_category", "salary_package")
-            .only(
-                "id",
-                "name",
-                "mobile",
-                "branch_id",
-                "ride_category_id",
-                "branch__name",
-                "ride_category__name",
-                "salary_package__id",
-                "salary_package__basic",
-                "salary_package__hra",
-                "salary_package__convenience",
-                "salary_package__other_allowance",
-            )
+            Driver.objects.select_related("branch", "ride_category")
+            .only("id", "name", "mobile", "branch_id", "ride_category_id", "branch__name", "ride_category__name")
             .filter(id=driver_id)
             .first()
         )
@@ -633,10 +551,14 @@ class DriverSalaryDetailView(APIView):
         ):
             return Response({"detail": "Driver not found or not permitted."}, status=status.HTTP_404_NOT_FOUND)
 
-        pkg = getattr(d, "salary_package", None)
-        if pkg is None:
-            pkg = DriverSalaryPackage(driver=d)
-        for field_name in ("basic", "hra", "convenience", "other_allowance"):
+        eff = parse_effective_month(request.data.get("effective_from"))
+        updates: dict = {}
+        if "wage_type" in request.data:
+            wt = str(request.data["wage_type"]).strip().lower()
+            if wt not in ("monthly", "daily"):
+                return Response({"detail": "wage_type must be 'monthly' or 'daily'."}, status=status.HTTP_400_BAD_REQUEST)
+            updates["wage_type"] = wt
+        for field_name in ("basic", "hra", "convenience", "other_allowance", "overtime_rate"):
             if field_name in request.data:
                 try:
                     val = Decimal(str(request.data[field_name]))
@@ -644,38 +566,132 @@ class DriverSalaryDetailView(APIView):
                     return Response({"detail": f"Invalid {field_name} amount."}, status=status.HTTP_400_BAD_REQUEST)
                 if val < Decimal("0"):
                     return Response({"detail": f"{field_name} cannot be negative."}, status=status.HTTP_400_BAD_REQUEST)
-                setattr(pkg, field_name, val)
+                updates[field_name] = val
 
-        pkg.updated_by = request.user
-        pkg.save()
+        try:
+            pkg = upsert_effective_salary_package(d, eff, updates, request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
 
-        # Best-effort mirror to MongoDB salary_configs when Mongo is online
-        if is_mongo_available():
-            try:
-                total_ctc = float(pkg.basic + pkg.hra + pkg.convenience + pkg.other_allowance)
-                upsert_versioned_rule(
-                    "salary_configs",
-                    "driver",
-                    d.id,
-                    {
-                        "branch_id": d.branch_id,
-                        "monthly_gross_ctc": total_ctc,
-                        "components": {
-                            "earnings": {
-                                "basic": float(pkg.basic),
-                                "hra": float(pkg.hra),
-                                "conveyance": float(pkg.convenience),
-                                "other_allowance": float(pkg.other_allowance),
-                            }
-                        },
-                    },
-                    date.today(),
-                    request.user.id,
-                )
-            except Exception:
-                pass
-
+        _sync_salary_package_to_mongo(d, pkg, request.user.id)
         return Response(_serialize_driver_salary(d, pkg), status=status.HTTP_200_OK)
+
+
+_MAX_OT_RATE = Decimal("999999.99")
+
+
+def _serialize_driver_overtime_rate(d: Driver, pkg: DriverSalaryPackage | None) -> dict:
+    salary_missing = pkg is None or Decimal(str(pkg.basic or "0")) <= Decimal("0")
+    return {
+        "driver_id": d.id,
+        "emp_code": f"DRV-{d.id}",
+        "name": d.name,
+        "mobile": d.mobile,
+        "branch_id": d.branch_id,
+        "branch_name": d.branch.name if d.branch_id else "",
+        "category_id": d.ride_category_id,
+        "category_name": d.ride_category.name if d.ride_category_id else "",
+        "doj": d.created_at.date().isoformat() if d.created_at else None,
+        "salary_missing": salary_missing,
+        "overtime_rate": None if salary_missing else float(pkg.overtime_rate),
+        "effective_from": pkg.effective_from.isoformat() if pkg else None,
+        "effective_to": pkg.effective_to.isoformat() if (pkg and pkg.effective_to) else None,
+    }
+
+
+class DriverOvertimeRateListView(APIView):
+    """GET /v1/admin/payroll/overtime-rates — RBAC-scoped active drivers and their effective OT rates."""
+
+    authentication_classes = [AdminJWTAuthentication]
+    permission_classes = [RBACPermission]
+
+    def get(self, request):
+        if not has_perm(request.user, "view_payroll_inputs"):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+
+        eff = parse_effective_month(request.query_params.get("effective_from"))
+        qs = apply_branch_and_category_scope(
+            Driver.objects.select_related("branch", "ride_category")
+            .only("id", "name", "mobile", "created_at", "branch_id", "ride_category_id", "branch__name", "ride_category__name")
+            .filter(is_active=True),
+            request.user,
+            branch_field="branch_id",
+            category_field="ride_category_id",
+            requested_branch_id=request.query_params.get("branch_id"),
+        )
+        req_cat = request.query_params.get("category_id")
+        if req_cat and str(req_cat).isdigit():
+            qs = qs.filter(ride_category_id=int(req_cat))
+
+        drivers = list(qs.order_by("name", "id"))
+        pkg_by_driver = get_effective_salary_packages_map([d.id for d in drivers], eff)
+        items = [_serialize_driver_overtime_rate(d, pkg_by_driver.get(d.id)) for d in drivers]
+        return Response({"effective_from": eff.isoformat(), "items": items, "total": len(items)})
+
+
+class DriverOvertimeRateDetailView(APIView):
+    """PUT/PATCH /v1/admin/payroll/overtime-rates/<driver_id> — update effective-dated OT rate only."""
+
+    authentication_classes = [AdminJWTAuthentication]
+    permission_classes = [RBACPermission]
+
+    def put(self, request, driver_id: int):
+        return self._update(request, driver_id)
+
+    def patch(self, request, driver_id: int):
+        return self._update(request, driver_id)
+
+    def _update(self, request, driver_id: int):
+        if not has_perm(request.user, "edit_payroll_inputs"):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+
+        d = (
+            Driver.objects.select_related("branch", "ride_category")
+            .only("id", "name", "mobile", "created_at", "branch_id", "ride_category_id", "branch__name", "ride_category__name")
+            .filter(id=driver_id, is_active=True)
+            .first()
+        )
+        if (
+            not d
+            or not is_branch_allowed(request.user, d.branch_id)
+            or not is_category_allowed(request.user, d.ride_category_id)
+        ):
+            return Response({"detail": "Driver not found or not permitted."}, status=status.HTTP_404_NOT_FOUND)
+
+        eff = parse_effective_month(request.data.get("effective_from"))
+        pkg = get_effective_salary_packages_map([d.id], eff).get(d.id)
+        if pkg is None or Decimal(str(pkg.basic or "0")) <= Decimal("0"):
+            return Response(
+                {"detail": "Salary package missing. Configure driver salary before setting an overtime rate."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if "overtime_rate" not in request.data or request.data["overtime_rate"] is None or isinstance(request.data["overtime_rate"], bool):
+            return Response({"detail": "Valid overtime_rate is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            rate = Decimal(str(request.data["overtime_rate"]).strip())
+        except (InvalidOperation, TypeError, ValueError):
+            return Response({"detail": "Invalid overtime_rate amount."}, status=status.HTTP_400_BAD_REQUEST)
+
+        if not rate.is_finite() or rate < Decimal("0") or rate > _MAX_OT_RATE:
+            return Response(
+                {"detail": "overtime_rate must be between 0 and 999999.99."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            saved_pkg = upsert_effective_salary_package(
+                d,
+                eff,
+                {"overtime_rate": rate.quantize(Decimal("0.01"))},
+                request.user,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+
+        _sync_salary_package_to_mongo(d, saved_pkg, request.user.id)
+        return Response(_serialize_driver_overtime_rate(d, saved_pkg), status=status.HTTP_200_OK)
 
 
 def _serialize_loan(l: DriverLoan) -> dict:
@@ -887,6 +903,23 @@ class LoanScheduleView(APIView):
         })
 
 
+def _serialize_hold(h: SalaryHold) -> dict:
+    return {
+        "id": h.id,
+        "driver_id": h.driver_id,
+        "emp_code": f"DRV-{h.driver_id}",
+        "driver_name": h.driver.name,
+        "branch_id": h.driver.branch_id,
+        "branch_name": h.driver.branch.name if h.driver.branch_id else "",
+        "category_id": h.driver.ride_category_id,
+        "category_name": h.driver.ride_category.name if h.driver.ride_category_id else "",
+        "effective_pay_month": h.effective_pay_month,
+        "reason": h.reason,
+        "status": h.status,
+        "added_at": h.added_at.isoformat() if h.added_at else None,
+    }
+
+
 class SalaryHoldListCreateView(APIView):
     authentication_classes = [AdminJWTAuthentication]
     permission_classes = [RBACPermission]
@@ -895,27 +928,396 @@ class SalaryHoldListCreateView(APIView):
         if not has_perm(request.user, "view_payroll_inputs"):
             return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
         qs = apply_branch_and_category_scope(
-            SalaryHold.objects.select_related("driver").all(),
+            SalaryHold.objects.select_related("driver", "driver__branch", "driver__ride_category").order_by("-id"),
             request.user,
             branch_field="driver__branch_id",
             category_field="driver__ride_category_id",
+            requested_branch_id=request.query_params.get("branch_id"),
         )
-        return Response([
-            {"id": h.id, "driver_id": h.driver_id, "driver_name": h.driver.name, "effective_pay_month": h.effective_pay_month, "reason": h.reason, "status": h.status}
-            for h in qs
-        ])
+        return Response([_serialize_hold(h) for h in qs])
 
     def post(self, request):
         if not has_perm(request.user, "edit_payroll_inputs"):
             return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
-        drv = Driver.objects.filter(id=int(request.data["driver_id"])).first()
-        if not drv or not is_branch_allowed(request.user, drv.branch_id):
-            return Response({"detail": "Driver not found."}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            driver_id = int(request.data["driver_id"])
+            eff_month = int(request.data["effective_pay_month"])
+        except (KeyError, TypeError, ValueError):
+            return Response({"detail": "Valid driver_id and effective_pay_month are required."}, status=status.HTTP_400_BAD_REQUEST)
+        drv = Driver.objects.select_related("branch", "ride_category").filter(id=driver_id).first()
+        if not drv or not is_branch_allowed(request.user, drv.branch_id) or not is_category_allowed(request.user, drv.ride_category_id):
+            return Response({"detail": "Driver not found or not permitted."}, status=status.HTTP_404_NOT_FOUND)
         hold = SalaryHold.objects.create(
             driver=drv,
-            effective_pay_month=int(request.data["effective_pay_month"]),
-            reason=request.data.get("reason", "Hold"),
+            effective_pay_month=eff_month,
+            reason=(request.data.get("reason") or "Hold").strip(),
             status=HoldStatus.HELD,
             added_by=request.user,
         )
-        return Response({"id": hold.id, "status": hold.status}, status=status.HTTP_201_CREATED)
+        return Response(_serialize_hold(hold), status=status.HTTP_201_CREATED)
+
+
+class SalaryHoldDetailView(APIView):
+    authentication_classes = [AdminJWTAuthentication]
+    permission_classes = [RBACPermission]
+
+    def patch(self, request, hold_id: int):
+        if not has_perm(request.user, "edit_payroll_inputs"):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        hold = SalaryHold.objects.select_related("driver", "driver__branch", "driver__ride_category").filter(id=hold_id).first()
+        if not hold or not is_branch_allowed(request.user, hold.driver.branch_id) or not is_category_allowed(request.user, hold.driver.ride_category_id):
+            return Response({"detail": "Salary hold not found."}, status=status.HTTP_404_NOT_FOUND)
+        if "effective_pay_month" in request.data:
+            hold.effective_pay_month = int(request.data["effective_pay_month"])
+        if "reason" in request.data:
+            hold.reason = (request.data.get("reason") or "").strip() or hold.reason
+        if "status" in request.data and request.data["status"] in dict(HoldStatus.choices):
+            hold.status = request.data["status"]
+            if hold.status == HoldStatus.RESUMED:
+                hold.resumed_by = request.user
+                hold.resumed_at = timezone.now()
+        hold.save()
+        return Response(_serialize_hold(hold))
+
+    def delete(self, request, hold_id: int):
+        if not has_perm(request.user, "edit_payroll_inputs"):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        hold = SalaryHold.objects.select_related("driver").filter(id=hold_id).first()
+        if not hold or not is_branch_allowed(request.user, hold.driver.branch_id) or not is_category_allowed(request.user, hold.driver.ride_category_id):
+            return Response({"detail": "Salary hold not found."}, status=status.HTTP_404_NOT_FOUND)
+        hold.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+def _serialize_arrear(a: PayrollArrear) -> dict:
+    return {
+        "id": a.id,
+        "driver_id": a.driver_id,
+        "emp_code": f"DRV-{a.driver_id}",
+        "driver_name": a.driver.name,
+        "branch_id": a.driver.branch_id,
+        "branch_name": a.driver.branch.name if a.driver.branch_id else "",
+        "category_id": a.driver.ride_category_id,
+        "category_name": a.driver.ride_category.name if a.driver.ride_category_id else "",
+        "arrear_for_month": a.arrear_for_month,
+        "payout_pay_month": a.payout_pay_month,
+        "basic_diff": float(a.basic_diff),
+        "hra_diff": float(a.hra_diff),
+        "conv_diff": float(a.conv_diff),
+        "other_diff": float(a.other_diff),
+        "grand_total": float(a.grand_total),
+        "status": a.status,
+    }
+
+
+class PayrollArrearListCreateView(APIView):
+    authentication_classes = [AdminJWTAuthentication]
+    permission_classes = [RBACPermission]
+
+    def get(self, request):
+        if not has_perm(request.user, "view_payroll_inputs"):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        qs = apply_branch_and_category_scope(
+            PayrollArrear.objects.select_related("driver", "driver__branch", "driver__ride_category").order_by("-id"),
+            request.user,
+            branch_field="driver__branch_id",
+            category_field="driver__ride_category_id",
+            requested_branch_id=request.query_params.get("branch_id"),
+        )
+        return Response([_serialize_arrear(a) for a in qs])
+
+    def post(self, request):
+        if not has_perm(request.user, "edit_payroll_inputs"):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        try:
+            driver_id = int(request.data["driver_id"])
+            arrear_for_month = int(request.data["arrear_for_month"])
+            payout_pay_month = int(request.data.get("payout_pay_month") or arrear_for_month)
+            basic_diff = Decimal(str(request.data.get("basic_diff", 0)))
+            hra_diff = Decimal(str(request.data.get("hra_diff", 0)))
+            conv_diff = Decimal(str(request.data.get("conv_diff", 0)))
+            other_diff = Decimal(str(request.data.get("other_diff", 0)))
+        except (KeyError, TypeError, ValueError, InvalidOperation):
+            return Response({"detail": "Valid driver_id, arrear_for_month, and amounts are required."}, status=status.HTTP_400_BAD_REQUEST)
+        drv = Driver.objects.select_related("branch", "ride_category").filter(id=driver_id).first()
+        if not drv or not is_branch_allowed(request.user, drv.branch_id) or not is_category_allowed(request.user, drv.ride_category_id):
+            return Response({"detail": "Driver not found or not permitted."}, status=status.HTTP_404_NOT_FOUND)
+        grand_total = basic_diff + hra_diff + conv_diff + other_diff
+        raw_status = str(request.data.get("status") or ArrearStatus.PENDING).upper()
+        st = raw_status if raw_status in dict(ArrearStatus.choices) else ArrearStatus.PENDING
+        arr = PayrollArrear.objects.create(
+            driver=drv,
+            arrear_for_month=arrear_for_month,
+            payout_pay_month=payout_pay_month,
+            basic_diff=basic_diff,
+            hra_diff=hra_diff,
+            conv_diff=conv_diff,
+            other_diff=other_diff,
+            grand_total=grand_total,
+            status=st,
+        )
+        return Response(_serialize_arrear(arr), status=status.HTTP_201_CREATED)
+
+
+class PayrollArrearDetailView(APIView):
+    authentication_classes = [AdminJWTAuthentication]
+    permission_classes = [RBACPermission]
+
+    def patch(self, request, arrear_id: int):
+        if not has_perm(request.user, "edit_payroll_inputs"):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        arr = PayrollArrear.objects.select_related("driver", "driver__branch", "driver__ride_category").filter(id=arrear_id).first()
+        if not arr or not is_branch_allowed(request.user, arr.driver.branch_id) or not is_category_allowed(request.user, arr.driver.ride_category_id):
+            return Response({"detail": "Arrear not found."}, status=status.HTTP_404_NOT_FOUND)
+        if arr.status == ArrearStatus.DISBURSED:
+            return Response({"detail": "Disbursed arrears cannot be modified."}, status=status.HTTP_409_CONFLICT)
+        for fld in ("arrear_for_month", "payout_pay_month"):
+            if fld in request.data:
+                setattr(arr, fld, int(request.data[fld]))
+        for fld in ("basic_diff", "hra_diff", "conv_diff", "other_diff"):
+            if fld in request.data:
+                setattr(arr, fld, Decimal(str(request.data[fld])))
+        arr.grand_total = arr.basic_diff + arr.hra_diff + arr.conv_diff + arr.other_diff
+        if "status" in request.data and str(request.data["status"]).upper() in dict(ArrearStatus.choices):
+            arr.status = str(request.data["status"]).upper()
+        arr.save()
+        return Response(_serialize_arrear(arr))
+
+    def delete(self, request, arrear_id: int):
+        if not has_perm(request.user, "edit_payroll_inputs"):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        arr = PayrollArrear.objects.select_related("driver").filter(id=arrear_id).first()
+        if not arr or not is_branch_allowed(request.user, arr.driver.branch_id) or not is_category_allowed(request.user, arr.driver.ride_category_id):
+            return Response({"detail": "Arrear not found."}, status=status.HTTP_404_NOT_FOUND)
+        if arr.status == ArrearStatus.DISBURSED:
+            return Response({"detail": "Disbursed arrears cannot be deleted."}, status=status.HTTP_409_CONFLICT)
+        arr.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+def _serialize_reimbursement(c: ReimbursementClaim) -> dict:
+    return {
+        "id": c.id,
+        "claim_code": c.claim_code,
+        "driver_id": c.driver_id,
+        "emp_code": f"DRV-{c.driver_id}",
+        "driver_name": c.driver.name,
+        "branch_id": c.driver.branch_id,
+        "branch_name": c.driver.branch.name if c.driver.branch_id else "",
+        "category_id": c.driver.ride_category_id,
+        "category_name": c.driver.ride_category.name if c.driver.ride_category_id else "",
+        "expense_type": c.expense_type,
+        "bill_date": c.bill_date.isoformat() if c.bill_date else None,
+        "claimed_amount": float(c.claimed_amount),
+        "approved_amount": float(c.approved_amount if c.approved_amount is not None else c.claimed_amount),
+        "receipt_object_key": c.receipt_object_key or "",
+        "payout_pay_month": c.payout_pay_month,
+        "status": c.status,
+    }
+
+
+class ReimbursementListCreateView(APIView):
+    authentication_classes = [AdminJWTAuthentication]
+    permission_classes = [RBACPermission]
+
+    def get(self, request):
+        if not has_perm(request.user, "view_payroll_inputs"):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        qs = apply_branch_and_category_scope(
+            ReimbursementClaim.objects.select_related("driver", "driver__branch", "driver__ride_category").order_by("-id"),
+            request.user,
+            branch_field="driver__branch_id",
+            category_field="driver__ride_category_id",
+            requested_branch_id=request.query_params.get("branch_id"),
+        )
+        return Response([_serialize_reimbursement(c) for c in qs])
+
+    def post(self, request):
+        if not has_perm(request.user, "edit_payroll_inputs"):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        try:
+            driver_id = int(request.data["driver_id"])
+            claimed = Decimal(str(request.data["claimed_amount"]))
+            payout_pay_month = int(request.data["payout_pay_month"])
+        except (KeyError, TypeError, ValueError, InvalidOperation):
+            return Response({"detail": "Valid driver_id, claimed_amount, and payout_pay_month are required."}, status=status.HTTP_400_BAD_REQUEST)
+        drv = Driver.objects.select_related("branch", "ride_category").filter(id=driver_id).first()
+        if not drv or not is_branch_allowed(request.user, drv.branch_id) or not is_category_allowed(request.user, drv.ride_category_id):
+            return Response({"detail": "Driver not found or not permitted."}, status=status.HTTP_404_NOT_FOUND)
+        bill_date = parse_iso_date(request.data.get("bill_date"), "bill_date") or date.today()
+        raw_type = str(request.data.get("expense_type") or ExpenseType.OTHER).upper()
+        exp_type = raw_type if raw_type in dict(ExpenseType.choices) else ExpenseType.OTHER
+        approved = Decimal(str(request.data.get("approved_amount", claimed)))
+        raw_status = str(request.data.get("status") or ClaimStatus.APPROVED).upper()
+        st = raw_status if raw_status in dict(ClaimStatus.choices) else ClaimStatus.APPROVED
+        code = (request.data.get("claim_code") or "").strip() or f"CLM-{drv.id}-{int(timezone.now().timestamp()) % 100000}"
+        claim = ReimbursementClaim.objects.create(
+            claim_code=code,
+            driver=drv,
+            expense_type=exp_type,
+            bill_date=bill_date,
+            claimed_amount=claimed,
+            approved_amount=approved,
+            receipt_object_key=(request.data.get("receipt_object_key") or "").strip() or None,
+            payout_pay_month=payout_pay_month,
+            status=st,
+            approved_by=request.user if st == ClaimStatus.APPROVED else None,
+        )
+        return Response(_serialize_reimbursement(claim), status=status.HTTP_201_CREATED)
+
+
+class ReimbursementDetailView(APIView):
+    authentication_classes = [AdminJWTAuthentication]
+    permission_classes = [RBACPermission]
+
+    def patch(self, request, claim_id: int):
+        if not has_perm(request.user, "edit_payroll_inputs"):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        claim = ReimbursementClaim.objects.select_related("driver", "driver__branch", "driver__ride_category").filter(id=claim_id).first()
+        if not claim or not is_branch_allowed(request.user, claim.driver.branch_id) or not is_category_allowed(request.user, claim.driver.ride_category_id):
+            return Response({"detail": "Reimbursement claim not found."}, status=status.HTTP_404_NOT_FOUND)
+        if claim.status == ClaimStatus.PAID:
+            return Response({"detail": "Paid claims cannot be modified."}, status=status.HTTP_409_CONFLICT)
+        if "expense_type" in request.data:
+            raw_type = str(request.data["expense_type"]).upper()
+            if raw_type in dict(ExpenseType.choices):
+                claim.expense_type = raw_type
+        if "bill_date" in request.data:
+            parsed = parse_iso_date(request.data["bill_date"], "bill_date")
+            if parsed:
+                claim.bill_date = parsed
+        if "claimed_amount" in request.data:
+            claim.claimed_amount = Decimal(str(request.data["claimed_amount"]))
+            if "approved_amount" not in request.data:
+                claim.approved_amount = claim.claimed_amount
+        if "approved_amount" in request.data:
+            claim.approved_amount = Decimal(str(request.data["approved_amount"]))
+        if "payout_pay_month" in request.data:
+            claim.payout_pay_month = int(request.data["payout_pay_month"])
+        if "status" in request.data and str(request.data["status"]).upper() in dict(ClaimStatus.choices):
+            claim.status = str(request.data["status"]).upper()
+        claim.save()
+        return Response(_serialize_reimbursement(claim))
+
+    def delete(self, request, claim_id: int):
+        if not has_perm(request.user, "edit_payroll_inputs"):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        claim = ReimbursementClaim.objects.select_related("driver").filter(id=claim_id).first()
+        if not claim or not is_branch_allowed(request.user, claim.driver.branch_id) or not is_category_allowed(request.user, claim.driver.ride_category_id):
+            return Response({"detail": "Reimbursement claim not found."}, status=status.HTTP_404_NOT_FOUND)
+        if claim.status == ClaimStatus.PAID:
+            return Response({"detail": "Paid claims cannot be deleted."}, status=status.HTTP_409_CONFLICT)
+        claim.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+def _serialize_settlement(s: FinalSettlement) -> dict:
+    return {
+        "id": s.id,
+        "driver_id": s.driver_id,
+        "emp_code": f"DRV-{s.driver_id}",
+        "driver_name": s.driver.name,
+        "branch_id": s.driver.branch_id,
+        "branch_name": s.driver.branch.name if s.driver.branch_id else "",
+        "category_id": s.driver.ride_category_id,
+        "category_name": s.driver.ride_category.name if s.driver.ride_category_id else "",
+        "leaving_date": s.leaving_date.isoformat() if s.leaving_date else None,
+        "settlement_date": s.settlement_date.isoformat() if s.settlement_date else None,
+        "earned_salary": float(s.earned_salary),
+        "gratuity": float(s.gratuity),
+        "leave_encashment": float(s.leave_encashment),
+        "deductions": float(s.deductions),
+        "net_pay": float(s.net_pay),
+        "is_locked": s.is_locked,
+        "processed_at": s.processed_at.isoformat() if s.processed_at else None,
+    }
+
+
+class FinalSettlementListCreateView(APIView):
+    authentication_classes = [AdminJWTAuthentication]
+    permission_classes = [RBACPermission]
+
+    def get(self, request):
+        if not has_perm(request.user, "view_payroll_inputs"):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        qs = apply_branch_and_category_scope(
+            FinalSettlement.objects.select_related("driver", "driver__branch", "driver__ride_category").order_by("-id"),
+            request.user,
+            branch_field="driver__branch_id",
+            category_field="driver__ride_category_id",
+            requested_branch_id=request.query_params.get("branch_id"),
+        )
+        return Response([_serialize_settlement(s) for s in qs])
+
+    def post(self, request):
+        if not has_perm(request.user, "edit_payroll_inputs"):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        try:
+            driver_id = int(request.data["driver_id"])
+            earned = Decimal(str(request.data.get("earned_salary", 0)))
+            gratuity = Decimal(str(request.data.get("gratuity", 0)))
+            leave_enc = Decimal(str(request.data.get("leave_encashment", 0)))
+            deductions = Decimal(str(request.data.get("deductions", 0)))
+        except (KeyError, TypeError, ValueError, InvalidOperation):
+            return Response({"detail": "Valid driver_id and amounts are required."}, status=status.HTTP_400_BAD_REQUEST)
+        drv = Driver.objects.select_related("branch", "ride_category").filter(id=driver_id).first()
+        if not drv or not is_branch_allowed(request.user, drv.branch_id) or not is_category_allowed(request.user, drv.ride_category_id):
+            return Response({"detail": "Driver not found or not permitted."}, status=status.HTTP_404_NOT_FOUND)
+        if FinalSettlement.objects.filter(driver=drv).exists():
+            return Response({"detail": "Final settlement already exists for this driver."}, status=status.HTTP_409_CONFLICT)
+        leaving_date = parse_iso_date(request.data.get("leaving_date"), "leaving_date") or date.today()
+        settlement_date = parse_iso_date(request.data.get("settlement_date"), "settlement_date")
+        net_pay = earned + gratuity + leave_enc - deductions
+        s = FinalSettlement.objects.create(
+            driver=drv,
+            leaving_date=leaving_date,
+            settlement_date=settlement_date,
+            earned_salary=earned,
+            gratuity=gratuity,
+            leave_encashment=leave_enc,
+            deductions=deductions,
+            net_pay=net_pay,
+            is_locked=bool(request.data.get("is_locked", False)),
+            processed_by=request.user,
+            processed_at=timezone.now(),
+        )
+        return Response(_serialize_settlement(s), status=status.HTTP_201_CREATED)
+
+
+class FinalSettlementDetailView(APIView):
+    authentication_classes = [AdminJWTAuthentication]
+    permission_classes = [RBACPermission]
+
+    def patch(self, request, settlement_id: int):
+        if not has_perm(request.user, "edit_payroll_inputs"):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        s = FinalSettlement.objects.select_related("driver", "driver__branch", "driver__ride_category").filter(id=settlement_id).first()
+        if not s or not is_branch_allowed(request.user, s.driver.branch_id) or not is_category_allowed(request.user, s.driver.ride_category_id):
+            return Response({"detail": "Settlement not found."}, status=status.HTTP_404_NOT_FOUND)
+        if s.is_locked:
+            return Response({"detail": "Locked settlements cannot be modified."}, status=status.HTTP_409_CONFLICT)
+        if "leaving_date" in request.data:
+            d = parse_iso_date(request.data["leaving_date"], "leaving_date")
+            if d:
+                s.leaving_date = d
+        if "settlement_date" in request.data:
+            s.settlement_date = parse_iso_date(request.data["settlement_date"], "settlement_date")
+        for fld in ("earned_salary", "gratuity", "leave_encashment", "deductions"):
+            if fld in request.data:
+                setattr(s, fld, Decimal(str(request.data[fld])))
+        s.net_pay = s.earned_salary + s.gratuity + s.leave_encashment - s.deductions
+        if "is_locked" in request.data:
+            s.is_locked = bool(request.data["is_locked"])
+        s.save()
+        return Response(_serialize_settlement(s))
+
+    def delete(self, request, settlement_id: int):
+        if not has_perm(request.user, "edit_payroll_inputs"):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        s = FinalSettlement.objects.select_related("driver").filter(id=settlement_id).first()
+        if not s or not is_branch_allowed(request.user, s.driver.branch_id) or not is_category_allowed(request.user, s.driver.ride_category_id):
+            return Response({"detail": "Settlement not found."}, status=status.HTTP_404_NOT_FOUND)
+        if s.is_locked:
+            return Response({"detail": "Locked settlements cannot be deleted."}, status=status.HTTP_409_CONFLICT)
+        s.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)

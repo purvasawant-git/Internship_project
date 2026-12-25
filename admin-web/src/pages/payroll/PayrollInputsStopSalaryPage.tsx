@@ -1,48 +1,120 @@
-import { useState } from 'react'
-import { STEADY_DRIVERS, INITIAL_STOP_SALARY } from '../../data/payrollData'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { apiClient } from '../../api/client'
+import { useAuth } from '../../auth/AuthContext'
+import { can } from '../../auth/rbac'
+import { useScopedBranchesAndCategories } from '../../hooks/useScopedBranchesAndCategories'
 import { useToast } from '../../components/common/Toast'
-import { ShowHelpButton, PageHelpBanner } from '../../components/common/PageHelpBanner'
-import { PayrollRefreshButton } from '../../components/common/PayrollRefreshButton'
+import { PageHelpBanner } from '../../components/common/PageHelpBanner'
+import { PageTopBar, PageFilterBar } from '../../components/common/PageChrome'
 import { Modal } from '../../components/common/Modal'
-import { MonthYearPicker } from '../../components/common/MonthYearPicker'
-import { PayrollSuperAdminFilters } from '../../components/payroll/PayrollSuperAdminFilters'
+import { MonthPicker } from '../../components/common/UnifiedCalendars'
+import { getTodayIst } from '../../utils/dateUtils'
 
 export interface StopSalaryRecord {
-  id: string
+  id: number
+  driverId: number
   empCode: string
   name: string
-  branch: string
+  branchId: number | null
+  branchName: string
+  categoryId: number | null
   reason: string
-  effectiveMonth: string
-  effectiveYear: number
+  effectivePayMonth: number
+  status: 'HELD' | 'RESUMED'
   addedOn: string
 }
 
+interface DriverOption {
+  driver_id: number
+  emp_code: string
+  name: string
+}
+
+function formatYm(ym: number): string {
+  const y = Math.floor(ym / 100)
+  const m = ym % 100
+  return `${y}-${String(m).padStart(2, '0')}`
+}
+
+function mapApiHold(h: any): StopSalaryRecord {
+  return {
+    id: Number(h.id),
+    driverId: Number(h.driver_id),
+    empCode: h.emp_code || `DRV-${h.driver_id}`,
+    name: h.driver_name || 'Driver',
+    branchId: h.branch_id ?? null,
+    branchName: h.branch_name || '',
+    categoryId: h.category_id ?? null,
+    reason: h.reason || '',
+    effectivePayMonth: Number(h.effective_pay_month),
+    status: String(h.status).toUpperCase() === 'RESUMED' ? 'RESUMED' : 'HELD',
+    addedOn: h.added_at ? String(h.added_at).slice(0, 10) : '—',
+  }
+}
+
 export default function PayrollInputsStopSalaryPage() {
+  const { user } = useAuth()
   const { showToast } = useToast()
+  const canEdit = can(user, 'edit', 'payroll')
+
+  const {
+    branches,
+    filteredCategories,
+    selectedBranch,
+    setSelectedBranch,
+    selectedCategory,
+    setSelectedCategory,
+    isBranchLocked,
+    isCategoryLocked,
+  } = useScopedBranchesAndCategories()
+
   const [showHelp, setShowHelp] = useState(false)
   const [search, setSearch] = useState('')
-  const [selectedBranch, setSelectedBranch] = useState('All Branches')
-  const [selectedCategory, setSelectedCategory] = useState('All Categories')
-
-  const [stoppedList, setStoppedList] = useState<StopSalaryRecord[]>(INITIAL_STOP_SALARY)
+  const [loading, setLoading] = useState(true)
+  const [submitting, setSubmitting] = useState(false)
+  const [stoppedList, setStoppedList] = useState<StopSalaryRecord[]>([])
+  const [driverOptions, setDriverOptions] = useState<DriverOption[]>([])
 
   const [showModal, setShowModal] = useState(false)
-  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editingId, setEditingId] = useState<number | null>(null)
   const [form, setForm] = useState({
-    empCode: (STEADY_DRIVERS[1]?.empCode || ''),
+    driverId: '',
     reason: 'Absconding / Unreported absence',
-    effectiveMonth: '',
-    effectiveYear: 2026,
+    effectiveMonth: getTodayIst().slice(0, 7),
   })
+
+  const fetchHolds = useCallback(async () => {
+    setLoading(true)
+    try {
+      const [holdsRes, drvRes] = await Promise.all([
+        apiClient.get<any[]>('/v1/admin/payroll/holds'),
+        apiClient.get<{ items: DriverOption[] }>('/v1/admin/payroll/salaries'),
+      ])
+      setStoppedList(Array.isArray(holdsRes.data) ? holdsRes.data.map(mapApiHold) : [])
+      const drvs = Array.isArray(drvRes.data?.items) ? drvRes.data.items : []
+      setDriverOptions(drvs)
+      setForm((prev) => ({
+        ...prev,
+        driverId: prev.driverId || (drvs[0] ? String(drvs[0].driver_id) : ''),
+      }))
+    } catch {
+      showToast('Failed to load stop salary holds', 'error')
+      setStoppedList([])
+    } finally {
+      setLoading(false)
+    }
+  }, [showToast])
+
+  useEffect(() => {
+    void fetchHolds()
+  }, [fetchHolds])
 
   const handleOpenAddModal = () => {
     setEditingId(null)
     setForm({
-      empCode: (STEADY_DRIVERS[1]?.empCode || ''),
+      driverId: driverOptions[0] ? String(driverOptions[0].driver_id) : '',
       reason: 'Absconding / Unreported absence',
-      effectiveMonth: '',
-      effectiveYear: 2026,
+      effectiveMonth: getTodayIst().slice(0, 7),
     })
     setShowModal(true)
   }
@@ -50,293 +122,284 @@ export default function PayrollInputsStopSalaryPage() {
   const handleOpenEditModal = (rec: StopSalaryRecord) => {
     setEditingId(rec.id)
     setForm({
-      empCode: rec.empCode,
+      driverId: String(rec.driverId),
       reason: rec.reason,
-      effectiveMonth: rec.effectiveMonth,
-      effectiveYear: rec.effectiveYear,
+      effectiveMonth: formatYm(rec.effectivePayMonth),
     })
     setShowModal(true)
   }
 
-  const handleAddStopSalary = (e: React.FormEvent) => {
+  const handleSaveHold = async (e: React.FormEvent) => {
     e.preventDefault()
-    const driver = STEADY_DRIVERS.find((d) => d.empCode === form.empCode) || STEADY_DRIVERS[0]
-    const effMonth = form.effectiveMonth || 'May'
-
-    if (editingId) {
-      setStoppedList((prev) =>
-        prev.map((item) =>
-          item.id === editingId
-            ? {
-                ...item,
-                empCode: driver.empCode,
-                name: driver.name,
-                branch: driver.branch,
-                reason: form.reason,
-                effectiveMonth: effMonth,
-                effectiveYear: form.effectiveYear,
-              }
-            : item
-        )
-      )
+    if (!form.driverId || submitting) return
+    const ym = Number(form.effectiveMonth.replace('-', ''))
+    setSubmitting(true)
+    try {
+      if (editingId) {
+        const res = await apiClient.patch(`/v1/admin/payroll/holds/${editingId}`, {
+          reason: form.reason,
+          effective_pay_month: ym,
+        })
+        const updated = mapApiHold(res.data)
+        setStoppedList((prev) => prev.map((x) => (x.id === editingId ? updated : x)))
+        showToast(`Updated stop salary hold for ${updated.name}`, 'success')
+      } else {
+        const res = await apiClient.post('/v1/admin/payroll/holds', {
+          driver_id: Number(form.driverId),
+          reason: form.reason,
+          effective_pay_month: ym,
+        })
+        const created = mapApiHold(res.data)
+        setStoppedList((prev) => [created, ...prev])
+        showToast(`Salary processing stopped for ${created.name}`, 'warning')
+      }
       setShowModal(false)
       setEditingId(null)
-      showToast(`Updated stop salary record for ${driver.name}`, 'success')
-      return
+    } catch (err: any) {
+      showToast(err?.response?.data?.detail || 'Failed to save stop salary hold', 'error')
+    } finally {
+      setSubmitting(false)
     }
+  }
 
-    const newRecord: StopSalaryRecord = {
-      id: `stp-${Date.now()}`,
-      empCode: driver.empCode,
-      name: driver.name,
-      branch: driver.branch,
-      reason: form.reason,
-      effectiveMonth: effMonth,
-      effectiveYear: form.effectiveYear,
-      addedOn: 'Today',
+  const handleResume = async (rec: StopSalaryRecord) => {
+    try {
+      const res = await apiClient.patch(`/v1/admin/payroll/holds/${rec.id}`, { status: 'RESUMED' })
+      const updated = mapApiHold(res.data)
+      setStoppedList((prev) => prev.map((x) => (x.id === rec.id ? updated : x)))
+      showToast(`Salary processing resumed for ${rec.name}`, 'info')
+    } catch (err: any) {
+      showToast(err?.response?.data?.detail || 'Failed to resume salary', 'error')
     }
-
-    setStoppedList([newRecord, ...stoppedList])
-    setShowModal(false)
-    showToast(`Salary processing stopped for ${driver.name}`, 'warning')
   }
 
-  const handleRemove = (id: string, name: string) => {
-    setStoppedList(stoppedList.filter((s) => s.id !== id))
-    showToast(`Salary processing resumed for ${name}. Past months remain protected.`, 'info')
+  const handleDelete = async (rec: StopSalaryRecord) => {
+    try {
+      await apiClient.delete(`/v1/admin/payroll/holds/${rec.id}`)
+      setStoppedList((prev) => prev.filter((x) => x.id !== rec.id))
+      showToast(`Deleted hold for ${rec.name}`, 'info')
+    } catch (err: any) {
+      showToast(err?.response?.data?.detail || 'Failed to delete hold', 'error')
+    }
   }
 
-  const handleDelete = (id: string, name: string) => {
-    setStoppedList(stoppedList.filter((s) => s.id !== id))
-    showToast(`Deleted ${name} from stop salary list`, 'info')
-  }
-
-  const filteredStoppedList = stoppedList.filter((s) => {
-    const driver = STEADY_DRIVERS.find((d) => d.empCode === s.empCode)
-    const matchesSearch =
-      s.name.toLowerCase().includes(search.toLowerCase()) ||
-      s.empCode.toLowerCase().includes(search.toLowerCase()) ||
-      s.reason.toLowerCase().includes(search.toLowerCase())
-    const matchesBranch =
-      selectedBranch === 'All Branches' ||
-      s.branch.toLowerCase() === selectedBranch.toLowerCase()
-    const matchesCategory =
-      selectedCategory === 'All Categories' ||
-      (driver && driver.category.toLowerCase() === selectedCategory.toLowerCase())
-    return matchesSearch && matchesBranch && matchesCategory
-  })
+  const filteredList = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return stoppedList.filter((s) => {
+      if (selectedBranch !== 'All' && String(s.branchId ?? '') !== selectedBranch) return false
+      if (selectedCategory !== 'All' && String(s.categoryId ?? '') !== selectedCategory) return false
+      if (q) {
+        return (
+          s.name.toLowerCase().includes(q) ||
+          s.empCode.toLowerCase().includes(q) ||
+          s.reason.toLowerCase().includes(q)
+        )
+      }
+      return true
+    })
+  }, [stoppedList, selectedBranch, selectedCategory, search])
 
   return (
-    <div className="flex-1 flex flex-col min-h-[calc(100vh-3.75rem)] bg-white">
-      {/* ── Top Bar ── */}
-      <div className="shrink-0 bg-white border-b border-slate-200 px-3 sm:px-6 py-2.5 shadow-2xs z-30 flex items-center justify-between">
-        <div className="flex items-center gap-1.5 text-[13px] select-none">
-          <span className="font-medium text-slate-500">Payroll</span>
-          <span className="text-slate-300">/</span>
-          <span className="font-medium text-slate-500">Payroll Inputs</span>
-          <span className="text-slate-300">/</span>
-          <span className="font-semibold text-slate-900 text-[17px]">Stop Salary Processing</span>
-        </div>
-
-        <div className="flex items-center gap-3">
-          <div className="text-[12px] text-slate-500">
-            Showing <strong>{filteredStoppedList.length}</strong> with held
-          </div>
-          <PayrollRefreshButton label="Stop salary list refreshed" />
-          <ShowHelpButton isOpen={showHelp} onToggle={() => setShowHelp((prev) => !prev)} />
-        </div>
-      </div>
-
-      {/* Page Help Description */}
-      <PageHelpBanner isOpen={showHelp}>
-        On the <strong className="font-semibold text-slate-800">Stop Salary Processing</strong> page, configure salary withholdings for employees undergoing disciplinary proceedings, absconding review, or clearance checks, and resume disbursements with one click when resolved.
-      </PageHelpBanner>
-
-      {/* ── Super Admin Branch & Category Filters + Search ── */}
-      <PayrollSuperAdminFilters
-        selectedBranch={selectedBranch}
-        onBranchChange={setSelectedBranch}
-        selectedCategory={selectedCategory}
-        onCategoryChange={setSelectedCategory}
-        search={search}
-        onSearchChange={setSearch}
-        searchPlaceholder="Search employee name, code, reason..."
-        rightContent={
-          <button
-            type="button"
-            onClick={handleOpenAddModal}
-            className="h-8 px-3 py-1 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-lg shadow-2xs transition-colors cursor-pointer flex items-center gap-1"
-          >
-            <span className="material-symbols-outlined text-[15px]">add</span>
-            <span>Add Driver</span>
-          </button>
+    <div className="flex-1 flex flex-col min-h-[calc(100vh-3.75rem)] bg-white font-['Inter',sans-serif]">
+      <PageTopBar
+        breadcrumbs={['Payroll', 'Payroll Inputs', 'Stop Salary']}
+        countText={
+          <>
+            Showing <strong className="text-slate-800">{filteredList.length}</strong> holds
+          </>
+        }
+        onRefresh={() => void fetchHolds()}
+        refreshing={loading}
+        showHelp={showHelp}
+        onToggleHelp={() => setShowHelp((prev) => !prev)}
+        actions={
+          canEdit ? (
+            <button
+              type="button"
+              onClick={handleOpenAddModal}
+              className="h-9 px-3.5 text-[13px] font-semibold text-white bg-[#e11d48] hover:bg-[#be123c] rounded-[6px] transition-colors cursor-pointer flex items-center gap-1"
+            >
+              <span className="material-symbols-outlined text-[16px]">add</span>
+              <span>Add Driver Hold</span>
+            </button>
+          ) : undefined
         }
       />
 
-      {/* ── Full-Width Edge-to-Edge Fluid Table matching Salary Theme ── */}
+      <PageHelpBanner isOpen={showHelp}>
+        Configure salary withholdings for drivers undergoing disciplinary review or clearance checks. Drivers with an active <strong>HELD</strong> status receive ₹0 net payout and their loan EMIs are deferred during payroll computation.
+      </PageHelpBanner>
+
+      <PageFilterBar
+        search={search}
+        onSearchChange={setSearch}
+        searchPlaceholder="Search driver name, ID, reason..."
+        branches={branches}
+        selectedBranch={selectedBranch}
+        onBranchChange={setSelectedBranch}
+        isBranchLocked={isBranchLocked}
+        categories={filteredCategories}
+        selectedCategory={selectedCategory}
+        onCategoryChange={setSelectedCategory}
+        isCategoryLocked={isCategoryLocked}
+      />
+
       <div className="flex-1 flex flex-col bg-white overflow-hidden">
         <div className="flex-1 overflow-auto">
           <table className="w-full text-left border-collapse min-w-[850px]">
             <thead>
-              <tr className="bg-[#eef2f6] border-b border-slate-300 text-xs font-semibold text-slate-700 select-none sticky top-0 z-20">
-                <th className="py-3 px-4 w-32 border-r border-slate-300/80 cursor-pointer hover:bg-[#e4ebf3] transition-colors group">
-                  <div className="flex items-center justify-between gap-1">
-                    <span>Driver ID</span>
-                    <span className="material-symbols-outlined text-[8px] opacity-0 group-hover:opacity-100 transition-opacity text-slate-700">
-                      arrow_upward
-                    </span>
-                  </div>
-                </th>
-                <th className="py-3 px-4 border-r border-slate-300/80 cursor-pointer hover:bg-[#e4ebf3] transition-colors group">
-                  <div className="flex items-center justify-between gap-1">
-                    <span>Name</span>
-                    <span className="material-symbols-outlined text-[8px] opacity-0 group-hover:opacity-100 transition-opacity text-slate-700">
-                      arrow_upward
-                    </span>
-                  </div>
-                </th>
-                <th className="py-3 px-4 w-32 border-r border-slate-300/80 cursor-pointer hover:bg-[#e4ebf3] transition-colors group">
-                  <div className="flex items-center justify-between gap-1">
-                    <span>Effective</span>
-                    <span className="material-symbols-outlined text-[8px] opacity-0 group-hover:opacity-100 transition-opacity text-slate-700">
-                      arrow_upward
-                    </span>
-                  </div>
-                </th>
-                <th className="py-3 px-4 border-r border-slate-300/80 cursor-pointer hover:bg-[#e4ebf3] transition-colors group">
-                  <div className="flex items-center justify-between gap-1">
-                    <span>Stop Reason</span>
-                    <span className="material-symbols-outlined text-[8px] opacity-0 group-hover:opacity-100 transition-opacity text-slate-700">
-                      arrow_upward
-                    </span>
-                  </div>
-                </th>
-                <th className="py-3 px-4 w-32 border-r border-slate-300/80 cursor-pointer hover:bg-[#e4ebf3] transition-colors group">
-                  <div className="flex items-center justify-between gap-1">
-                    <span>Added On</span>
-                    <span className="material-symbols-outlined text-[8px] opacity-0 group-hover:opacity-100 transition-opacity text-slate-700">
-                      arrow_upward
-                    </span>
-                  </div>
-                </th>
-                <th className="py-3 px-4 text-left w-52">Actions</th>
+              <tr className="bg-[#eef2f6] border-b border-slate-300 text-[12px] font-semibold text-slate-700 select-none sticky top-0 z-20">
+                <th className="py-3 px-4 w-32 border-r border-slate-300/80">Driver ID</th>
+                <th className="py-3 px-4 border-r border-slate-300/80">Name</th>
+                <th className="py-3 px-4 border-r border-slate-300/80">Branch</th>
+                <th className="py-3 px-4 border-r border-slate-300/80">Reason</th>
+                <th className="py-3 px-4 w-36 border-r border-slate-300/80">Effective From</th>
+                <th className="py-3 px-4 w-28 border-r border-slate-300/80 text-center">Status</th>
+                <th className="py-3 px-4 w-32 border-r border-slate-300/80">Added On</th>
+                {canEdit && <th className="py-3 px-4 w-36 text-center">Actions</th>}
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 text-xs">
-              {filteredStoppedList.map((s) => (
-                <tr key={s.id} className="hover:bg-slate-50/80 transition-colors">
-                  <td className="py-3.5 px-4 font-mono font-bold text-slate-800 border-r border-slate-100">{s.empCode}</td>
-                  <td className="py-3.5 px-4 font-semibold text-slate-900 border-r border-slate-100">{s.name}</td>
-                  <td className="py-3.5 px-4 text-black font-normal border-r border-slate-100">
-                    {s.effectiveMonth} {s.effectiveYear}
-                  </td>
-                  <td className="py-3.5 px-4 text-slate-700 border-r border-slate-100">{s.reason}</td>
-                  <td className="py-3.5 px-4 text-slate-500 font-mono text-[11px] border-r border-slate-100">{s.addedOn}</td>
-                  <td className="py-3.5 px-4 text-left">
-                    <div className="flex items-center justify-start gap-1.5 flex-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => handleRemove(s.id, s.name)}
-                        className="px-2.5 py-1 text-xs font-semibold text-blue-600 hover:text-blue-800 hover:bg-blue-50 rounded border border-blue-200 cursor-pointer transition-colors whitespace-nowrap shrink-0"
-                      >
-                        Resume Pay
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleOpenEditModal(s)}
-                        title="Edit"
-                        className="p-1 text-slate-400 hover:text-slate-800 hover:bg-slate-100 rounded transition-colors cursor-pointer flex items-center justify-center shrink-0"
-                      >
-                        <span className="material-symbols-outlined text-[16px]">edit</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(s.id, s.name)}
-                        title="Delete"
-                        className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors cursor-pointer flex items-center justify-center shrink-0"
-                      >
-                        <span className="material-symbols-outlined text-[17px]">delete</span>
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-
-              {stoppedList.length === 0 && (
+            <tbody className="divide-y divide-slate-200 text-[13px] text-slate-800">
+              {loading ? (
                 <tr>
-                  <td colSpan={6} className="py-12 text-center text-slate-400 text-xs">
-                    No employees currently on stop salary processing.
+                  <td colSpan={canEdit ? 8 : 7} className="py-12 text-center text-slate-500">
+                    Loading stop salary records...
                   </td>
                 </tr>
+              ) : filteredList.length === 0 ? (
+                <tr>
+                  <td colSpan={canEdit ? 8 : 7} className="py-12 text-center text-slate-400">
+                    No stop salary holds found.
+                  </td>
+                </tr>
+              ) : (
+                filteredList.map((s) => (
+                  <tr key={s.id} className="hover:bg-slate-50/80 transition-colors">
+                    <td className="py-2.5 px-4 font-mono text-[12px] text-slate-600 border-r border-slate-200/80">
+                      {s.empCode}
+                    </td>
+                    <td className="py-2.5 px-4 font-semibold text-slate-900 border-r border-slate-200/80">
+                      {s.name}
+                    </td>
+                    <td className="py-2.5 px-4 text-slate-600 border-r border-slate-200/80">
+                      {s.branchName || '—'}
+                    </td>
+                    <td className="py-2.5 px-4 text-slate-700 border-r border-slate-200/80">
+                      {s.reason}
+                    </td>
+                    <td className="py-2.5 px-4 font-mono text-[12px] text-slate-700 border-r border-slate-200/80">
+                      {formatYm(s.effectivePayMonth)}
+                    </td>
+                    <td className="py-2.5 px-4 text-center border-r border-slate-200/80">
+                      <span
+                        className={`inline-flex px-2 py-0.5 text-[11px] font-semibold rounded-[5px] ${
+                          s.status === 'HELD'
+                            ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                            : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        }`}
+                      >
+                        {s.status}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-4 text-slate-500 border-r border-slate-200/80">
+                      {s.addedOn}
+                    </td>
+                    {canEdit && (
+                      <td className="py-2.5 px-4 text-center">
+                        <div className="inline-flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditModal(s)}
+                            className="text-slate-600 hover:text-slate-900 text-[12px] font-medium cursor-pointer"
+                          >
+                            Edit
+                          </button>
+                          {s.status === 'HELD' && (
+                            <button
+                              type="button"
+                              onClick={() => void handleResume(s)}
+                              className="text-emerald-700 hover:text-emerald-900 text-[12px] font-medium cursor-pointer"
+                            >
+                              Resume
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(s)}
+                            className="text-rose-600 hover:text-rose-800 text-[12px] font-medium cursor-pointer"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </td>
+                    )}
+                  </tr>
+                ))
               )}
             </tbody>
           </table>
         </div>
       </div>
 
-      {/* ── Modal: Add Stop Salary ── */}
-      <Modal
-        isOpen={showModal}
-        onClose={() => setShowModal(false)}
-        title="Stop Salary Processing"
-      >
-        <form onSubmit={handleAddStopSalary} className="flex flex-col gap-3 text-xs">
+      {showModal && (
+        <Modal
+          isOpen={showModal}
+          onClose={() => setShowModal(false)}
+          title={editingId ? 'Edit Stop Salary Hold' : 'Stop Salary Processing'}
+        >
+          <form onSubmit={handleSaveHold} className="space-y-4">
+            {!editingId && (
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Select Driver</label>
+                <label className="block text-[12px] font-medium text-slate-700 mb-1">Driver</label>
                 <select
-                  value={form.empCode}
-                  onChange={(e) => setForm({ ...form, empCode: e.target.value })}
-                  className="w-full h-8 px-2.5 rounded-lg border border-slate-200 bg-white"
+                  value={form.driverId}
+                  onChange={(e) => setForm((p) => ({ ...p, driverId: e.target.value }))}
+                  className="w-full h-9 px-3 border border-slate-300 rounded-[6px] text-[13px]"
                 >
-                  {STEADY_DRIVERS.map((d) => (
-                    <option key={d.empCode} value={d.empCode}>
-                      {d.name} ({d.empCode}) — {d.branch}
+                  {driverOptions.map((d) => (
+                    <option key={d.driver_id} value={d.driver_id}>
+                      {d.emp_code} — {d.name}
                     </option>
                   ))}
                 </select>
               </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Effective Month & Year</label>
-                <MonthYearPicker
-                  month={form.effectiveMonth}
-                  year={form.effectiveYear}
-                  onChange={(m, y) => setForm({ ...form, effectiveMonth: m, effectiveYear: y })}
-                  placeholder="Choose a month"
-                />
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Stop Reason</label>
-                <select
-                  value={form.reason}
-                  onChange={(e) => setForm({ ...form, reason: e.target.value })}
-                  className="w-full h-8 px-2.5 rounded-lg border border-slate-200 bg-white"
-                >
-                  <option value="Long Leave Without Pay">Long Leave Without Pay</option>
-                  <option value="Absconding / Unreported absence">Absconding / Unreported absence</option>
-                  <option value="On Notice / Resigned">On Notice / Resigned</option>
-                  <option value="Pending Settlement Audit">Pending Settlement Audit</option>
-                </select>
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setShowModal(false)}
-                  className="px-3.5 py-1.5 font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-1.5 font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-lg cursor-pointer shadow-xs"
-                >
-                  {editingId ? 'Save Changes' : 'Stop Processing'}
-                </button>
-              </div>
-            </form>
-      </Modal>
+            )}
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Effective From Month</label>
+              <MonthPicker
+                value={form.effectiveMonth}
+                onChange={(v) => setForm((p) => ({ ...p, effectiveMonth: v }))}
+              />
+            </div>
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Reason</label>
+              <input
+                type="text"
+                required
+                value={form.reason}
+                onChange={(e) => setForm((p) => ({ ...p, reason: e.target.value }))}
+                className="w-full h-9 px-3 border border-slate-300 rounded-[6px] text-[13px]"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowModal(false)}
+                className="h-9 px-4 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-[6px] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="h-9 px-4 text-[13px] font-semibold text-white bg-[#e11d48] hover:bg-[#be123c] rounded-[6px] cursor-pointer disabled:opacity-50"
+              >
+                {submitting ? 'Saving...' : 'Save Hold'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
     </div>
   )
 }

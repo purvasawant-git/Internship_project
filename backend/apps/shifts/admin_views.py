@@ -96,7 +96,7 @@ class AdminShiftsListCreateView(APIView):
                 "SHIFT_ADJUSTED",
                 {"driver_id": driver.id, "business_date": business_date.isoformat(), "action": "manual_create", "admin_id": request.user.id, "reason": request.data.get("reason", "Manual shift added")},
             )
-        evaluate_driver_day_attendance(driver, business_date)
+        evaluate_driver_day_attendance(driver, business_date, punch_changed=True)
         return Response(serialize_shift(shift), status=status.HTTP_201_CREATED)
 
 
@@ -146,7 +146,7 @@ class AdminShiftDetailView(APIView):
             )
             AuditLog.objects.create(admin=request.user, action="shift_adjusted", target_type="shift", target_id=shift.id, details=old_vals)
 
-        evaluate_driver_day_attendance(shift.driver, shift.business_date)
+        evaluate_driver_day_attendance(shift.driver, shift.business_date, punch_changed=True)
         return Response(serialize_shift(shift))
 
     def delete(self, request, shift_id: int):
@@ -158,5 +158,5 @@ class AdminShiftDetailView(APIView):
         shift.status = ShiftStatus.CANCELLED
         shift.version += 1
         shift.save(update_fields=["status", "version"])
-        evaluate_driver_day_attendance(shift.driver, shift.business_date)
+        evaluate_driver_day_attendance(shift.driver, shift.business_date, punch_changed=True)
         return Response({"detail": "Shift cancelled."})

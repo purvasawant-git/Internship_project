@@ -1,28 +1,35 @@
-import { useState, useMemo } from 'react'
-import { STEADY_DRIVERS } from '../../data/payrollData'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { apiClient } from '../../api/client'
+import { useAuth } from '../../auth/AuthContext'
+import { can } from '../../auth/rbac'
+import { useScopedBranchesAndCategories } from '../../hooks/useScopedBranchesAndCategories'
 import { useToast } from '../../components/common/Toast'
-import { ShowHelpButton, PageHelpBanner } from '../../components/common/PageHelpBanner'
-import { PayrollRefreshButton } from '../../components/common/PayrollRefreshButton'
+import { PageHelpBanner } from '../../components/common/PageHelpBanner'
+import { PageTopBar, PageFilterBar } from '../../components/common/PageChrome'
 import { EditableNumberCell } from '../../components/common/EditableNumberCell'
-import { PayrollSuperAdminFilters } from '../../components/payroll/PayrollSuperAdminFilters'
+import { MonthPicker } from '../../components/common/UnifiedCalendars'
+import { getTodayIst } from '../../utils/dateUtils'
 
 export interface OvertimeRateRecord {
-  empCode: string
+  driver_id: number
+  emp_code: string
   name: string
-  branch: string
-  category: string
-  workingTenure: string
-  overtimeRate: number
+  mobile: string
+  branch_id: number | null
+  branch_name: string
+  category_id: number | null
+  category_name: string
+  doj: string | null
+  salary_missing: boolean
+  overtime_rate: number | null
 }
 
-function formatTenureFromDoj(doj: string): string {
-  const parts = doj.split('/')
-  if (parts.length !== 3) return '1 Yr 0 Mos'
-  const day = parseInt(parts[0], 10)
-  const month = parseInt(parts[1], 10) - 1
-  const year = parseInt(parts[2], 10)
-  const start = new Date(year, month, day)
-  const now = new Date(2026, 11, 1) // Dec 2026
+function formatTenureFromIso(doj: string | null): string {
+  if (!doj) return '—'
+  const parts = doj.split('-').map(Number)
+  if (parts.length !== 3 || parts.some(isNaN)) return '—'
+  const start = new Date(parts[0], parts[1] - 1, parts[2])
+  const now = new Date()
   let months = (now.getFullYear() - start.getFullYear()) * 12 + (now.getMonth() - start.getMonth())
   if (months < 0) months = 0
   const yrs = Math.floor(months / 12)
@@ -31,141 +38,216 @@ function formatTenureFromDoj(doj: string): string {
 }
 
 export default function PayrollInputsOvertimeRatePage() {
+  const { user } = useAuth()
   const { showToast } = useToast()
+  const hasEditRole = can(user, 'edit', 'payroll')
+
+  const {
+    branches,
+    filteredCategories,
+    selectedBranch,
+    setSelectedBranch,
+    selectedCategory,
+    setSelectedCategory,
+    isBranchLocked,
+    isCategoryLocked,
+  } = useScopedBranchesAndCategories()
+
   const [showHelp, setShowHelp] = useState(false)
   const [search, setSearch] = useState('')
-  const [selectedBranch, setSelectedBranch] = useState('All Branches')
-  const [selectedCategory, setSelectedCategory] = useState('All Categories')
+  const [effectiveMonth, setEffectiveMonth] = useState(() => getTodayIst().slice(0, 7))
+  const currentMonth = getTodayIst().slice(0, 7)
+  const isPastMonth = effectiveMonth < currentMonth
+  const canEdit = hasEditRole && !isPastMonth
+  const [loading, setLoading] = useState(true)
+  const [records, setRecords] = useState<OvertimeRateRecord[]>([])
 
-  const [records, setRecords] = useState<OvertimeRateRecord[]>(() =>
-    STEADY_DRIVERS.map((d, idx) => ({
-      empCode: d.empCode,
-      name: d.name,
-      branch: d.branch,
-      category: d.category,
-      workingTenure: formatTenureFromDoj(d.doj),
-      overtimeRate: [135, 160, 120, 145][idx % 4],
-    }))
-  )
+  const fetchRates = useCallback(async () => {
+    setLoading(true)
+    try {
+      const res = await apiClient.get<{ items: OvertimeRateRecord[]; total: number }>(
+        '/v1/admin/payroll/overtime-rates',
+        { params: { effective_from: effectiveMonth } }
+      )
+      setRecords(Array.isArray(res.data?.items) ? res.data.items : [])
+    } catch (err: any) {
+      showToast(err?.response?.data?.detail || 'Failed to load overtime rates', 'error')
+      setRecords([])
+    } finally {
+      setLoading(false)
+    }
+  }, [effectiveMonth, showToast])
+
+  useEffect(() => {
+    void fetchRates()
+  }, [fetchRates])
 
   const filteredRecords = useMemo(() => {
     const q = search.trim().toLowerCase()
     return records.filter((r) => {
-      if (selectedBranch !== 'All Branches' && r.branch.toLowerCase() !== selectedBranch.toLowerCase()) {
+      if (selectedBranch !== 'All' && String(r.branch_id ?? '') !== selectedBranch) {
         return false
       }
-      if (selectedCategory !== 'All Categories' && r.category.toLowerCase() !== selectedCategory.toLowerCase()) {
+      if (selectedCategory !== 'All' && String(r.category_id ?? '') !== selectedCategory) {
         return false
       }
       if (q) {
+        const tenure = formatTenureFromIso(r.doj).toLowerCase()
         return (
           r.name.toLowerCase().includes(q) ||
-          r.empCode.toLowerCase().includes(q) ||
-          r.workingTenure.toLowerCase().includes(q)
+          r.emp_code.toLowerCase().includes(q) ||
+          r.mobile.toLowerCase().includes(q) ||
+          tenure.includes(q)
         )
       }
       return true
     })
   }, [records, search, selectedBranch, selectedCategory])
 
-  const handleUpdateRate = (empCode: string, nextRate: number) => {
-    setRecords((prev) =>
-      prev.map((r) => (r.empCode === empCode ? { ...r, overtimeRate: nextRate } : r))
-    )
-    showToast(`Updated Over Time Rate to ₹${nextRate}/hr`, 'success')
+  const handleUpdateRate = async (driverId: number, nextRate: number) => {
+    try {
+      const res = await apiClient.put<OvertimeRateRecord>(
+        `/v1/admin/payroll/overtime-rates/${driverId}`,
+        { overtime_rate: nextRate, effective_from: effectiveMonth }
+      )
+      setRecords((prev) =>
+        prev.map((r) => (r.driver_id === driverId ? res.data : r))
+      )
+      showToast(`Updated Over Time Rate to ₹${nextRate}/hr (effective ${effectiveMonth})`, 'success')
+    } catch (err: any) {
+      showToast(err?.response?.data?.detail || 'Failed to update Over Time Rate', 'error')
+    }
   }
 
   return (
-    <div className="flex-1 flex flex-col min-h-[calc(100vh-3.75rem)] bg-white">
-      {/* ── Top Bar ── */}
-      <div className="shrink-0 bg-white border-b border-slate-200 px-3 sm:px-6 py-2.5 shadow-2xs z-30 flex items-center justify-between">
-        <div className="flex items-center gap-1.5 text-[13px] select-none">
-          <span className="font-medium text-slate-500">Payroll</span>
-          <span className="text-slate-300">/</span>
-          <span className="font-medium text-slate-500">Payroll Inputs</span>
-          <span className="text-slate-300">/</span>
-          <span className="font-semibold text-slate-900 text-[17px]">Overtime Rate</span>
-        </div>
-
-        <div className="flex items-center gap-3">
-          <div className="text-[12px] text-slate-500">
-            Showing <strong>{filteredRecords.length}</strong> drivers
-          </div>
-          <PayrollRefreshButton label="Overtime rates refreshed" />
-          <ShowHelpButton isOpen={showHelp} onToggle={() => setShowHelp((prev) => !prev)} />
-        </div>
-      </div>
-
-      {/* Page Help Description */}
-      <PageHelpBanner isOpen={showHelp} onClose={() => setShowHelp(false)}>
-        On the <strong className="font-semibold text-slate-800">Overtime Rate</strong> page, review and configure hourly overtime compensation rates for each chauffeur based on their working years and months of service. <strong className="text-slate-800">Double-click any Over Time Rate value to update it directly</strong>.
-      </PageHelpBanner>
-
-      {/* Super Admin Branch & Category Filters */}
-      <PayrollSuperAdminFilters
-        selectedBranch={selectedBranch}
-        onBranchChange={setSelectedBranch}
-        selectedCategory={selectedCategory}
-        onCategoryChange={setSelectedCategory}
-        search={search}
-        onSearchChange={setSearch}
-        searchPlaceholder="Search driver ID, name, tenure..."
+    <div className="flex-1 flex flex-col min-h-[calc(100vh-3.75rem)] bg-white font-['Inter',sans-serif]">
+      <PageTopBar
+        breadcrumbs={['Payroll', 'Payroll Inputs', 'Over Time']}
+        countText={
+          <>
+            Showing <strong className="text-slate-800">{filteredRecords.length}</strong> drivers
+          </>
+        }
+        onRefresh={() => void fetchRates()}
+        refreshing={loading}
+        showHelp={showHelp}
+        onToggleHelp={() => setShowHelp((prev) => !prev)}
       />
 
-      {/* ── Table Layout: #, Driver ID, Name, Working Years/Months, Over Time Rate ── */}
+      <PageHelpBanner isOpen={showHelp} onClose={() => setShowHelp(false)}>
+        On the <strong className="font-semibold text-slate-800">Over Time</strong> page, review and configure hourly overtime compensation rates for each active chauffeur. Drivers without a configured salary package show <strong className="text-slate-800">Salary package missing</strong> and must have their salary configured first. Double-click any rate to update it.
+      </PageHelpBanner>
+
+      <PageFilterBar
+        search={search}
+        onSearchChange={setSearch}
+        searchPlaceholder="Search driver ID, name, mobile..."
+        branches={branches}
+        selectedBranch={selectedBranch}
+        onBranchChange={setSelectedBranch}
+        isBranchLocked={isBranchLocked}
+        categories={filteredCategories}
+        selectedCategory={selectedCategory}
+        onCategoryChange={setSelectedCategory}
+        isCategoryLocked={isCategoryLocked}
+      >
+        <div className="flex items-center gap-2">
+          <span className="text-[12px] font-medium text-slate-600 whitespace-nowrap">Effective from:</span>
+          <div className="w-40">
+            <MonthPicker value={effectiveMonth} onChange={setEffectiveMonth} />
+          </div>
+          {isPastMonth && (
+            <span className="px-2.5 py-1 text-[11px] font-medium rounded-[5px] bg-amber-50 text-amber-800 border border-amber-200 whitespace-nowrap">
+              Past month (read-only)
+            </span>
+          )}
+        </div>
+      </PageFilterBar>
+
       <div className="flex-1 flex flex-col bg-white overflow-hidden">
         <div className="flex-1 overflow-auto">
-          <table className="w-full text-left border-collapse min-w-[780px]">
+          <table className="w-full text-left border-collapse min-w-[820px]">
             <thead>
-              <tr className="bg-[#eef2f6] border-b border-slate-300 text-xs font-semibold text-slate-700 select-none sticky top-0 z-20">
+              <tr className="bg-[#eef2f6] border-b border-slate-300 text-[12px] font-semibold text-slate-700 select-none sticky top-0 z-20">
                 <th className="bg-[#eef2f6] py-3 px-4 w-16 text-center text-slate-600 border-r border-slate-300/80">
                   #
                 </th>
-                <th className="bg-[#eef2f6] py-3 px-4 w-36 border-r border-slate-300/80">
+                <th className="bg-[#eef2f6] py-3 px-4 w-32 border-r border-slate-300/80">
                   Driver ID
                 </th>
                 <th className="bg-[#eef2f6] py-3 px-4 border-r border-slate-300/80">
                   Name
                 </th>
-                <th className="bg-[#eef2f6] py-3 px-4 w-48 border-r border-slate-300/80">
+                <th className="bg-[#eef2f6] py-3 px-4 border-r border-slate-300/80">
+                  Branch
+                </th>
+                <th className="bg-[#eef2f6] py-3 px-4 border-r border-slate-300/80">
+                  Category
+                </th>
+                <th className="bg-[#eef2f6] py-3 px-4 w-44 border-r border-slate-300/80">
                   Working Years/Months
                 </th>
-                <th className="bg-[#eef2f6] py-3 px-4 text-right w-44">
+                <th className="bg-[#eef2f6] py-3 px-4 text-right w-48">
                   Over Time Rate
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 text-xs">
-              {filteredRecords.map((r, idx) => (
-                <tr key={r.empCode} className="hover:bg-slate-50/80 transition-colors">
-                  <td className="py-3.5 px-4 text-center text-slate-500 border-r border-slate-100">
-                    {idx + 1}
-                  </td>
-                  <td className="py-3.5 px-4 font-bold text-slate-800 border-r border-slate-100">
-                    {r.empCode}
-                  </td>
-                  <td className="py-3.5 px-4 font-semibold text-slate-900 border-r border-slate-100">
-                    {r.name}
-                  </td>
-                  <td className="py-3.5 px-4 text-slate-700 border-r border-slate-100">
-                    {r.workingTenure}
-                  </td>
-                  <EditableNumberCell
-                    value={r.overtimeRate}
-                    onSave={(nextRate) => handleUpdateRate(r.empCode, nextRate)}
-                    prefix="₹"
-                    suffix="/hr"
-                    title="Double-click to edit Over Time Rate"
-                  />
-                </tr>
-              ))}
-
-              {filteredRecords.length === 0 && (
+            <tbody className="divide-y divide-slate-200 text-[13px] text-slate-800">
+              {loading ? (
                 <tr>
-                  <td colSpan={5} className="py-12 text-center text-slate-400 text-xs">
+                  <td colSpan={7} className="py-12 text-center text-slate-500">
+                    Loading overtime rates...
+                  </td>
+                </tr>
+              ) : filteredRecords.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-12 text-center text-slate-400">
                     No drivers found matching the selected filters.
                   </td>
                 </tr>
+              ) : (
+                filteredRecords.map((r, idx) => (
+                  <tr key={r.driver_id} className="hover:bg-slate-50/80 transition-colors">
+                    <td className="py-2.5 px-4 text-center text-slate-500 border-r border-slate-200/80">
+                      {idx + 1}
+                    </td>
+                    <td className="py-2.5 px-4 font-mono text-[12px] text-slate-600 border-r border-slate-200/80">
+                      {r.emp_code}
+                    </td>
+                    <td className="py-2.5 px-4 font-semibold text-slate-900 border-r border-slate-200/80">
+                      {r.name}
+                    </td>
+                    <td className="py-2.5 px-4 text-slate-600 border-r border-slate-200/80">
+                      {r.branch_name || '—'}
+                    </td>
+                    <td className="py-2.5 px-4 text-slate-600 border-r border-slate-200/80">
+                      {r.category_name || '—'}
+                    </td>
+                    <td className="py-2.5 px-4 text-slate-700 border-r border-slate-200/80">
+                      {formatTenureFromIso(r.doj)}
+                    </td>
+                    {r.salary_missing ? (
+                      <td className="py-2.5 px-4 text-right">
+                        <span className="inline-flex px-2 py-0.5 text-[11px] font-medium rounded-[6px] bg-amber-50 text-amber-800 border border-amber-200">
+                          Salary package missing
+                        </span>
+                      </td>
+                    ) : canEdit ? (
+                      <EditableNumberCell
+                        value={r.overtime_rate ?? 0}
+                        onSave={(nextRate) => void handleUpdateRate(r.driver_id, nextRate)}
+                        prefix="₹"
+                        suffix="/hr"
+                        allowDecimal
+                        title="Double-click to edit Over Time Rate"
+                      />
+                    ) : (
+                      <td className="py-2.5 px-4 text-right tabular-nums">
+                        ₹{Number(r.overtime_rate ?? 0).toLocaleString('en-IN')}/hr
+                      </td>
+                    )}
+                  </tr>
+                ))
               )}
             </tbody>
           </table>

@@ -10,6 +10,7 @@ urlpatterns = [
     path("attendance", attendance_views.AdminAttendanceOverviewView.as_view(), name="admin-attendance-alias"),
     path("v1/admin/attendance/inspect", attendance_views.AdminAttendanceInspectView.as_view(), name="admin-attendance-inspect"),
     path("v1/admin/attendance/day", attendance_views.AdminAttendanceDayUpdateView.as_view(), name="admin-attendance-day"),
+    path("v1/admin/attendance/resolve-flag", attendance_views.AdminAttendanceFlagResolveView.as_view(), name="admin-attendance-resolve-flag"),
     path("attendance/day", attendance_views.AdminAttendanceDayUpdateView.as_view(), name="admin-attendance-day-alias"),
     path("v1/admin/attendance/days", attendance_views.AdminAttendanceBulkUpdateView.as_view(), name="admin-attendance-days"),
     path("attendance/days", attendance_views.AdminAttendanceBulkUpdateView.as_view(), name="admin-attendance-days-alias"),

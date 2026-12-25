@@ -19,6 +19,7 @@ RESOURCE_ACTION_TO_CODENAME = {
     ("attendance", "create"): "edit_attendance",
     ("attendance", "edit"): "edit_attendance",
     ("attendance", "delete"): "edit_attendance",
+    ("attendance", "approve_flagged"): "approve_flagged_attendance",
     ("attendance", "export"): "export_data",
     ("drivers", "view"): "view_drivers",
     ("drivers", "create"): "edit_drivers",

@@ -18,11 +18,35 @@ from apps.chauffeur_management.leave.models import (
     LeaveStatus,
 )
 from apps.core.scoping import apply_branch_and_category_scope, parse_iso_date, parse_month_param
+from apps.core.working_days import compute_working_days_and_leave_summary
 from apps.drivers.models import Driver
 
 MAX_LEAVE_BALANCE_CAP = Decimal("45.0")
 
 ALLOWED_LEAVE_TYPES = {"CL", "SL", "CASUAL LEAVE", "SICK LEAVE", "HALF DAY"}
+
+
+def _recalculate_leave_months(driver_id: int, ranges: list[tuple[date, date]]) -> None:
+    """Recalculate every unlocked payroll month touched by the given date ranges."""
+    from apps.payroll_processing.services import recalculate_unlocked_payroll_for_driver_month
+
+    months_seen: set[tuple[int, int]] = set()
+    for start_d, end_d in ranges:
+        if not start_d or not end_d:
+            continue
+        if end_d < start_d:
+            start_d, end_d = end_d, start_d
+        y, m = start_d.year, start_d.month
+        end_ym = end_d.year * 100 + end_d.month
+        while (y * 100 + m) <= end_ym:
+            if (y, m) not in months_seen:
+                months_seen.add((y, m))
+                recalculate_unlocked_payroll_for_driver_month(driver_id, date(y, m, 1))
+            if m == 12:
+                y += 1
+                m = 1
+            else:
+                m += 1
 
 
 def _validate_leave_type(raw_type: str) -> str | None:
@@ -149,6 +173,7 @@ class LeaveCalendarView(APIView):
             approved_by=request.user,
             approved_at=timezone.now(),
         )
+        _recalculate_leave_months(driver.id, [(from_date, to_date)])
         return Response(_serialize_leave(leave), status=status.HTTP_201_CREATED)
 
 
@@ -170,6 +195,20 @@ class LeaveDetailView(APIView):
             or not is_category_allowed(request.user, leave.driver.ride_category_id)
         ):
             return Response({"detail": "Leave record not found or not permitted."}, status=status.HTTP_404_NOT_FOUND)
+
+        old_from, old_to = leave.from_date, leave.to_date
+        if "from_date" in request.data and request.data["from_date"]:
+            new_from = parse_iso_date(request.data["from_date"], "from_date")
+            if not new_from:
+                return Response({"detail": "Invalid from_date."}, status=status.HTTP_400_BAD_REQUEST)
+            leave.from_date = new_from
+        if "to_date" in request.data and request.data["to_date"]:
+            new_to = parse_iso_date(request.data["to_date"], "to_date")
+            if not new_to:
+                return Response({"detail": "Invalid to_date."}, status=status.HTTP_400_BAD_REQUEST)
+            leave.to_date = new_to
+        if leave.to_date < leave.from_date:
+            return Response({"detail": "to_date cannot be before from_date."}, status=status.HTTP_400_BAD_REQUEST)
 
         if "leave_type" in request.data and request.data["leave_type"]:
             validated = _validate_leave_type(str(request.data["leave_type"]))
@@ -198,6 +237,7 @@ class LeaveDetailView(APIView):
             leave.days = Decimal(str((leave.to_date - leave.from_date).days + 1))
 
         leave.save()
+        _recalculate_leave_months(leave.driver_id, [(old_from, old_to), (leave.from_date, leave.to_date)])
         return Response(_serialize_leave(leave), status=status.HTTP_200_OK)
 
     def delete(self, request, leave_id: int):
@@ -210,7 +250,10 @@ class LeaveDetailView(APIView):
             or not is_category_allowed(request.user, leave.driver.ride_category_id)
         ):
             return Response({"detail": "Leave record not found or not permitted."}, status=status.HTTP_404_NOT_FOUND)
+        drv_id = leave.driver_id
+        old_from, old_to = leave.from_date, leave.to_date
         leave.delete()
+        _recalculate_leave_months(drv_id, [(old_from, old_to)])
         return Response({"deleted": True, "id": leave_id}, status=status.HTTP_200_OK)
 
 
@@ -261,32 +304,40 @@ class EmployeeLeaveLedgerView(APIView):
         applied_map: dict[int, float] = {}
         granted_map: dict[int, float] = {}
         availed_map: dict[int, float] = {}
+        deduction_map: dict[int, float] = {}
+
+        year_start = date(year, 1, 1)
+        year_end = date(year, 12, 31)
 
         if driver_ids:
-            leave_aggs = (
-                DriverLeave.objects.filter(driver_id__in=driver_ids, from_date__year=year)
-                .values("driver_id", "status")
-                .annotate(total_days=Sum("days"))
-            )
-            for row in leave_aggs:
-                did = row["driver_id"]
-                total = float(row["total_days"] or 0)
-                if row["status"] == LeaveStatus.PENDING:
-                    applied_map[did] = applied_map.get(did, 0.0) + total
-                elif row["status"] in (LeaveStatus.APPROVED, LeaveStatus.AVAILED):
-                    granted_map[did] = granted_map.get(did, 0.0) + total
+            leave_rows_by_drv: dict[int, list] = {}
+            for lv in DriverLeave.objects.filter(
+                driver_id__in=driver_ids,
+                from_date__lte=year_end,
+                to_date__gte=year_start,
+            ):
+                leave_rows_by_drv.setdefault(lv.driver_id, []).append(lv)
+                if lv.status == LeaveStatus.PENDING:
+                    applied_map[lv.driver_id] = applied_map.get(lv.driver_id, 0.0) + float(lv.days or 0)
+                elif lv.status in (LeaveStatus.APPROVED, LeaveStatus.AVAILED):
+                    granted_map[lv.driver_id] = granted_map.get(lv.driver_id, 0.0) + float(lv.days or 0)
 
-            att_aggs = (
-                AttendanceMaster.objects.filter(
-                    driver_id__in=driver_ids,
-                    date__year=year,
-                    status="absent",
+            att_rows_by_drv: dict[int, list] = {}
+            for att in AttendanceMaster.objects.filter(
+                driver_id__in=driver_ids,
+                date__range=(year_start, year_end),
+            ):
+                att_rows_by_drv.setdefault(att.driver_id, []).append(att)
+
+            for did in driver_ids:
+                summary = compute_working_days_and_leave_summary(
+                    period_start=year_start,
+                    period_end=year_end,
+                    att_rows=att_rows_by_drv.get(did, []),
+                    leave_rows=leave_rows_by_drv.get(did, []),
                 )
-                .values("driver_id")
-                .annotate(absent_days=Count("id"))
-            )
-            for row in att_aggs:
-                availed_map[row["driver_id"]] = float(row["absent_days"] or 0)
+                availed_map[did] = float(summary["availed_leave_days"])
+                deduction_map[did] = float(summary["deducted_days"])
 
         ref_date = today if year >= today.year else date(year, 12, 31)
 
@@ -309,7 +360,7 @@ class EmployeeLeaveLedgerView(APIView):
             applied = round(applied_map.get(drv.id, 0.0), 2)
             granted = round(granted_map.get(drv.id, 0.0), 2)
             availed = round(availed_map.get(drv.id, 0.0), 2)
-            leave_deduction = round(max(0.0, availed - granted), 2)
+            leave_deduction = round(deduction_map.get(drv.id, 0.0), 2)
             balance = round(max(0.0, ob_after_lapse - granted), 2)
 
             items.append(
@@ -392,4 +443,6 @@ class LeaveGrantBatchView(APIView):
                     approved_at=timezone.now(),
                 )
                 created.append(leave.id)
+        for did in driver_ids:
+            _recalculate_leave_months(int(did), [(from_date, to_date)])
         return Response({"granted_records": len(created), "ids": created}, status=status.HTTP_201_CREATED)

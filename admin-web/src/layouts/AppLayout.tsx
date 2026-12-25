@@ -143,13 +143,13 @@ export default function AppLayout() {
             leafTabs: [
               { label: 'Salary', to: '/payroll/inputs/salary' },
               { label: 'Loan', to: '/payroll/inputs/loan' },
-              { label: 'Income Tax', to: '/payroll/inputs/income-tax' },
-              { label: 'Reimbursement', to: '/payroll/inputs/reimbursement' },
-              { label: 'Leave Tracker', to: '/payroll/inputs/leave-tracker' },
-              { label: 'Stop Salary', to: '/payroll/inputs/stop-salary' },
+              { label: 'Over Time', to: '/payroll/inputs/overtime-rate' },
               { label: 'Arrears', to: '/payroll/inputs/arrears' },
+              { label: 'Income Tax', to: '/payroll/inputs/income-tax' },
+              { label: 'Leave Tracker', to: '/payroll/inputs/leave-tracker' },
+              { label: 'Reimbursement', to: '/payroll/inputs/reimbursement' },
+              { label: 'Stop Salary', to: '/payroll/inputs/stop-salary' },
               { label: 'Final Settlement', to: '/payroll/inputs/final-settlement' },
-              { label: 'Overtime Rate', to: '/payroll/inputs/overtime-rate' },
             ],
           },
           {

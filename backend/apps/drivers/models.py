@@ -91,6 +91,7 @@ class EmployeeProfile(models.Model):
     is_disabled = models.BooleanField(default=False)
     esic_is_eligible = models.BooleanField(default=False)
     esic_active_until = models.IntegerField(null=True, blank=True)  # YYYYMM
+    esic_period_history = models.JSONField(default=dict, blank=True)
     dl_number = models.CharField(max_length=50, null=True, blank=True)
     dl_expiry = models.DateField(null=True, blank=True)
     pan_number_enc = models.CharField(max_length=255, null=True, blank=True)

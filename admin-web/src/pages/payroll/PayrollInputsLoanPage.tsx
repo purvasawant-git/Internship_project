@@ -127,10 +127,24 @@ export default function PayrollInputsLoanPage() {
   }, [fetchLoansAndDrivers])
 
   const computeEmiAndTotal = (principal: number, interestRate: number, installments: number) => {
-    const n = Math.max(1, installments || 1)
-    const totalInterest = Math.round(principal * (interestRate / 100) * (n / 12))
-    const totalPayable = principal + totalInterest
-    const emi = Math.round(totalPayable / n)
+    const p = Math.max(0, Number(principal) || 0)
+    const n = Math.max(1, Math.floor(Number(installments) || 1))
+    const annualRate = Math.max(0, Number(interestRate) || 0)
+    if (annualRate === 0) {
+      const emi = Math.round((p / n) * 100) / 100
+      return { emi, totalPayable: Math.round(p * 100) / 100 }
+    }
+    const r = annualRate / 100 / 12
+    const factor = Math.pow(1 + r, n)
+    const emi = Math.round(((p * r * factor) / (factor - 1)) * 100) / 100
+    let rem = p
+    let totalPayable = 0
+    for (let i = 1; i <= n; i++) {
+      const iComp = Math.round(rem * r * 100) / 100
+      const pComp = i === n ? Math.round(rem * 100) / 100 : Math.round((emi - iComp) * 100) / 100
+      rem = Math.max(0, Math.round((rem - pComp) * 100) / 100)
+      totalPayable = Math.round((totalPayable + pComp + iComp) * 100) / 100
+    }
     return { emi, totalPayable }
   }
 

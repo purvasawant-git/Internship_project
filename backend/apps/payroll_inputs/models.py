@@ -1,6 +1,12 @@
+from datetime import date
 from decimal import Decimal
 from django.conf import settings
+from django.contrib.postgres.constraints import ExclusionConstraint
+from django.contrib.postgres.fields import DateRangeField, RangeOperators
+from django.core.validators import MinValueValidator
 from django.db import models
+from django.db.models import F, Func, Q, Value
+from django.db.models.functions import Coalesce
 from apps.accounts.models import Branch
 from apps.categories.models import RideCategory
 from apps.drivers.models import Driver
@@ -258,18 +264,31 @@ class FinalSettlement(models.Model):
 
 
 class DriverSalaryPackage(models.Model):
-    """PostgreSQL persistence for driver salary packages (synced with Mongo salary_configs)."""
+    """PostgreSQL effective-dated salary packages per driver (source of truth; synced to Mongo salary_configs)."""
 
-    driver = models.OneToOneField(
+    driver = models.ForeignKey(
         Driver,
         on_delete=models.CASCADE,
-        related_name="salary_package",
+        related_name="salary_packages",
         db_column="driver_id",
+    )
+    effective_from = models.DateField(default=date(2025, 1, 1), db_index=True)
+    effective_to = models.DateField(null=True, blank=True, db_index=True)
+    wage_type = models.CharField(
+        max_length=10,
+        choices=[("monthly", "Monthly"), ("daily", "Daily")],
+        default="monthly",
     )
     basic = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("12000.00"))
     hra = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("2500.00"))
     convenience = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("1600.00"))
     other_allowance = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("5500.00"))
+    overtime_rate = models.DecimalField(
+        max_digits=8,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        validators=[MinValueValidator(Decimal("0.00"))],
+    )
     updated_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -282,6 +301,33 @@ class DriverSalaryPackage(models.Model):
     class Meta:
         db_table = "driver_salary_packages"
         default_permissions = ()
+        ordering = ["-effective_from", "-id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(overtime_rate__gte=Decimal("0.00")),
+                name="chk_salary_pkg_ot_rate_non_neg",
+            ),
+            models.CheckConstraint(
+                condition=Q(effective_to__isnull=True) | Q(effective_to__gt=F("effective_from")),
+                name="chk_salary_pkg_eff_range",
+            ),
+            ExclusionConstraint(
+                name="excl_salary_pkg_no_overlap",
+                expressions=[
+                    (F("driver"), RangeOperators.EQUAL),
+                    (
+                        Func(
+                            F("effective_from"),
+                            Coalesce(F("effective_to"), Value(date(9999, 12, 31))),
+                            Value("[)"),
+                            function="daterange",
+                            output_field=DateRangeField(),
+                        ),
+                        RangeOperators.OVERLAPS,
+                    ),
+                ],
+            ),
+        ]
 
 
 class TaxRegimeSettings(models.Model):
@@ -312,11 +358,20 @@ class TaxRegimeRule(models.Model):
     branch_state = models.CharField(max_length=120, db_index=True)
     regime = models.CharField(max_length=120, default="New Regime (Sec 115BAC)")
     pf_rate = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("12.00"))
+    pf_empr_rate = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
+    pf_wage_ceiling = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     pf_base = models.CharField(max_length=20, default="Gross")
     esic_rate = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("0.75"))
+    esic_empr_rate = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
+    esic_wage_ceiling = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True, default=Decimal("21000.00"))
+    esic_disabled_ceiling = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    esic_min_daily_wage_exempt = models.DecimalField(max_digits=8, decimal_places=2, null=True, blank=True, default=Decimal("176.00"))
     esic_base = models.CharField(max_length=20, default="Gross")
     pt_config = models.JSONField(default=dict)
+    pt_slabs = models.JSONField(default=list)
     custom_cols = models.JSONField(default=dict)
+    effective_from = models.DateField(default=date(2025, 1, 1), db_index=True)
+    effective_to = models.DateField(null=True, blank=True, db_index=True)
     version = models.PositiveIntegerField(default=1)
     is_active = models.BooleanField(default=True, db_index=True)
     updated_by = models.ForeignKey(
@@ -331,4 +386,27 @@ class TaxRegimeRule(models.Model):
     class Meta:
         db_table = "tax_regime_rules_pg"
         default_permissions = ()
-        ordering = ["id"]
+        ordering = ["-effective_from", "id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(effective_to__isnull=True) | Q(effective_to__gt=F("effective_from")),
+                name="chk_tax_rule_eff_range",
+            ),
+            ExclusionConstraint(
+                name="excl_tax_rule_branch_no_overlap",
+                condition=Q(is_active=True, branch__isnull=False),
+                expressions=[
+                    (F("branch"), RangeOperators.EQUAL),
+                    (
+                        Func(
+                            F("effective_from"),
+                            Coalesce(F("effective_to"), Value(date(9999, 12, 31))),
+                            Value("[)"),
+                            function="daterange",
+                            output_field=DateRangeField(),
+                        ),
+                        RangeOperators.OVERLAPS,
+                    ),
+                ],
+            ),
+        ]

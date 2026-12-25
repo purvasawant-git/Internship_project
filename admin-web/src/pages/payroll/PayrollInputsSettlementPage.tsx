@@ -1,15 +1,23 @@
-import { useState } from 'react'
-import { STEADY_DRIVERS, INITIAL_SETTLEMENTS } from '../../data/payrollData'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { apiClient } from '../../api/client'
+import { useAuth } from '../../auth/AuthContext'
+import { can } from '../../auth/rbac'
+import { useScopedBranchesAndCategories } from '../../hooks/useScopedBranchesAndCategories'
 import { useToast } from '../../components/common/Toast'
-import { ShowHelpButton, PageHelpBanner } from '../../components/common/PageHelpBanner'
-import { PayrollRefreshButton } from '../../components/common/PayrollRefreshButton'
-import { PayrollSuperAdminFilters } from '../../components/payroll/PayrollSuperAdminFilters'
+import { PageHelpBanner } from '../../components/common/PageHelpBanner'
+import { PageTopBar, PageFilterBar } from '../../components/common/PageChrome'
+import { Modal } from '../../components/common/Modal'
+import { DatePicker } from '../../components/common/UnifiedCalendars'
+import { getTodayIst } from '../../utils/dateUtils'
 
 export interface SettlementRecord {
-  id: string
+  id: number
+  driverId: number
   empCode: string
   name: string
-  designation: 'Driver'
+  branchId: number | null
+  branchName: string
+  categoryId: number | null
   leavingDate: string
   settlementDate: string
   earnedSalary: number
@@ -17,48 +25,116 @@ export interface SettlementRecord {
   leaveEncashment: number
   deductions: number
   netPay: number
-  processedOn: string
   isLocked: boolean
-  status: 'Ready for Delivery' | 'Settled'
+  processedAt: string
+}
+
+interface DriverOption {
+  driver_id: number
+  emp_code: string
+  name: string
+}
+
+function mapApiSettlement(s: any): SettlementRecord {
+  return {
+    id: Number(s.id),
+    driverId: Number(s.driver_id),
+    empCode: s.emp_code || `DRV-${s.driver_id}`,
+    name: s.driver_name || 'Driver',
+    branchId: s.branch_id ?? null,
+    branchName: s.branch_name || '',
+    categoryId: s.category_id ?? null,
+    leavingDate: s.leaving_date || '',
+    settlementDate: s.settlement_date || '',
+    earnedSalary: Number(s.earned_salary ?? 0),
+    gratuity: Number(s.gratuity ?? 0),
+    leaveEncashment: Number(s.leave_encashment ?? 0),
+    deductions: Number(s.deductions ?? 0),
+    netPay: Number(s.net_pay ?? 0),
+    isLocked: Boolean(s.is_locked),
+    processedAt: s.processed_at ? String(s.processed_at).slice(0, 10) : '—',
+  }
 }
 
 export default function PayrollInputsSettlementPage() {
+  const { user } = useAuth()
   const { showToast } = useToast()
+  const canEdit = can(user, 'edit', 'payroll')
+
+  const {
+    branches,
+    filteredCategories,
+    selectedBranch,
+    setSelectedBranch,
+    selectedCategory,
+    setSelectedCategory,
+    isBranchLocked,
+    isCategoryLocked,
+  } = useScopedBranchesAndCategories()
+
   const [showHelp, setShowHelp] = useState(false)
   const [search, setSearch] = useState('')
-  const [selectedBranch, setSelectedBranch] = useState('All Branches')
-  const [selectedCategory, setSelectedCategory] = useState('All Categories')
-
-  const [settlements, setSettlements] = useState<SettlementRecord[]>(INITIAL_SETTLEMENTS)
+  const [loading, setLoading] = useState(true)
+  const [submitting, setSubmitting] = useState(false)
+  const [settlements, setSettlements] = useState<SettlementRecord[]>([])
+  const [driverOptions, setDriverOptions] = useState<DriverOption[]>([])
 
   const [showModal, setShowModal] = useState(false)
-  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editingId, setEditingId] = useState<number | null>(null)
   const [form, setForm] = useState({
-    empCode: (STEADY_DRIVERS[1]?.empCode || ''),
-    leavingDate: '30 Nov 2026',
-    settlementDate: '05 Dec 2026',
-    earnedSalary: 25500,
-    gratuity: 52000,
-    leaveEncashment: 11000,
+    driverId: '',
+    leavingDate: getTodayIst(),
+    settlementDate: getTodayIst(),
+    earnedSalary: 0,
+    gratuity: 0,
+    leaveEncashment: 0,
     deductions: 0,
-    processedOn: '01 Dec 2026',
     isLocked: false,
   })
 
+  const fetchSettlements = useCallback(async () => {
+    setLoading(true)
+    try {
+      const [setRes, drvRes] = await Promise.all([
+        apiClient.get<any[]>('/v1/admin/payroll/settlements'),
+        apiClient.get<{ items: DriverOption[] }>('/v1/admin/payroll/salaries'),
+      ])
+      setSettlements(Array.isArray(setRes.data) ? setRes.data.map(mapApiSettlement) : [])
+      const drvs = Array.isArray(drvRes.data?.items) ? drvRes.data.items : []
+      setDriverOptions(drvs)
+      setForm((prev) => ({
+        ...prev,
+        driverId: prev.driverId || (drvs[0] ? String(drvs[0].driver_id) : ''),
+      }))
+    } catch {
+      showToast('Failed to load final settlements', 'error')
+      setSettlements([])
+    } finally {
+      setLoading(false)
+    }
+  }, [showToast])
+
+  useEffect(() => {
+    void fetchSettlements()
+  }, [fetchSettlements])
+
   const computedNet =
-    Number(form.earnedSalary) + Number(form.gratuity) + Number(form.leaveEncashment) - Number(form.deductions)
+    Number(form.earnedSalary || 0) +
+    Number(form.gratuity || 0) +
+    Number(form.leaveEncashment || 0) -
+    Number(form.deductions || 0)
 
   const handleOpenAddModal = () => {
     setEditingId(null)
+    const today = getTodayIst()
     setForm({
-      empCode: (STEADY_DRIVERS[1]?.empCode || ''),
-      leavingDate: '30 Nov 2026',
-      settlementDate: '05 Dec 2026',
-      earnedSalary: 25500,
-      gratuity: 52000,
-      leaveEncashment: 11000,
+      driverId: driverOptions[0] ? String(driverOptions[0].driver_id) : '',
+      leavingDate: today,
+      settlementDate: today,
+      earnedSalary: 0,
+      gratuity: 0,
+      leaveEncashment: 0,
       deductions: 0,
-      processedOn: '01 Dec 2026',
       isLocked: false,
     })
     setShowModal(true)
@@ -67,467 +143,331 @@ export default function PayrollInputsSettlementPage() {
   const handleOpenEditModal = (s: SettlementRecord) => {
     setEditingId(s.id)
     setForm({
-      empCode: s.empCode,
-      leavingDate: s.leavingDate,
-      settlementDate: s.settlementDate,
+      driverId: String(s.driverId),
+      leavingDate: s.leavingDate || getTodayIst(),
+      settlementDate: s.settlementDate || getTodayIst(),
       earnedSalary: s.earnedSalary,
       gratuity: s.gratuity,
       leaveEncashment: s.leaveEncashment,
       deductions: s.deductions,
-      processedOn: s.processedOn,
       isLocked: s.isLocked,
     })
     setShowModal(true)
   }
 
-  const handleSettle = (e: React.FormEvent) => {
+  const handleSaveSettlement = async (e: React.FormEvent) => {
     e.preventDefault()
-    const driver = STEADY_DRIVERS.find((d) => d.empCode === form.empCode) || STEADY_DRIVERS[0]
-
-    if (editingId) {
-      setSettlements((prev) =>
-        prev.map((item) =>
-          item.id === editingId
-            ? {
-                ...item,
-                empCode: driver.empCode,
-                name: driver.name,
-                leavingDate: form.leavingDate,
-                settlementDate: form.settlementDate,
-                earnedSalary: Number(form.earnedSalary),
-                gratuity: Number(form.gratuity),
-                leaveEncashment: Number(form.leaveEncashment),
-                deductions: Number(form.deductions),
-                netPay: computedNet,
-                processedOn: form.processedOn || 'Today',
-                isLocked: form.isLocked,
-                status: form.isLocked ? 'Settled' : 'Ready for Delivery',
-              }
-            : item
-        )
-      )
+    if (!form.driverId || submitting) return
+    setSubmitting(true)
+    const payload = {
+      driver_id: Number(form.driverId),
+      leaving_date: form.leavingDate,
+      settlement_date: form.settlementDate || null,
+      earned_salary: Number(form.earnedSalary || 0),
+      gratuity: Number(form.gratuity || 0),
+      leave_encashment: Number(form.leaveEncashment || 0),
+      deductions: Number(form.deductions || 0),
+      is_locked: form.isLocked,
+    }
+    try {
+      if (editingId) {
+        const res = await apiClient.patch(`/v1/admin/payroll/settlements/${editingId}`, payload)
+        const updated = mapApiSettlement(res.data)
+        setSettlements((prev) => prev.map((x) => (x.id === editingId ? updated : x)))
+        showToast(`Updated settlement for ${updated.name}`, 'success')
+      } else {
+        const res = await apiClient.post('/v1/admin/payroll/settlements', payload)
+        const created = mapApiSettlement(res.data)
+        setSettlements((prev) => [created, ...prev])
+        showToast(`Created settlement for ${created.name}`, 'success')
+      }
       setShowModal(false)
       setEditingId(null)
-      showToast(`Settlement updated for ${driver.name}.`, 'success')
-      return
+    } catch (err: any) {
+      showToast(err?.response?.data?.detail || 'Failed to save settlement', 'error')
+    } finally {
+      setSubmitting(false)
     }
-
-    const newRecord: SettlementRecord = {
-      id: `SET-${Date.now().toString().slice(-3)}`,
-      empCode: driver.empCode,
-      name: driver.name,
-      designation: 'Driver',
-      leavingDate: form.leavingDate,
-      settlementDate: form.settlementDate,
-      earnedSalary: Number(form.earnedSalary),
-      gratuity: Number(form.gratuity),
-      leaveEncashment: Number(form.leaveEncashment),
-      deductions: Number(form.deductions),
-      netPay: computedNet,
-      processedOn: form.processedOn || 'Today',
-      isLocked: form.isLocked,
-      status: form.isLocked ? 'Settled' : 'Ready for Delivery',
-    }
-
-    setSettlements([newRecord, ...settlements])
-    setShowModal(false)
-    showToast(`Settlement processed for ${driver.name}. Settlement sheet generated.`, 'success')
   }
 
-  const handleDownloadSheet = (s: SettlementRecord) => {
-    showToast(`Downloading Final Settlement Sheet for ${s.name} (${s.id})`, 'info')
+  const handleDelete = async (s: SettlementRecord) => {
+    try {
+      await apiClient.delete(`/v1/admin/payroll/settlements/${s.id}`)
+      setSettlements((prev) => prev.filter((x) => x.id !== s.id))
+      showToast(`Deleted settlement for ${s.name}`, 'info')
+    } catch (err: any) {
+      showToast(err?.response?.data?.detail || 'Failed to delete settlement', 'error')
+    }
   }
 
-  const filteredSettlements = settlements.filter((s) => {
-    const driver = STEADY_DRIVERS.find((d) => d.empCode === s.empCode)
-    if (selectedBranch !== 'All Branches' && driver && driver.branch !== selectedBranch) return false
-    if (selectedCategory !== 'All Categories' && driver && driver.category !== selectedCategory) return false
-    if (search.trim()) {
-      const q = search.toLowerCase()
-      const match =
-        s.empCode.toLowerCase().includes(q) ||
-        s.name.toLowerCase().includes(q) ||
-        s.id.toLowerCase().includes(q)
-      if (!match) return false
-    }
-    return true
-  })
+  const filteredList = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return settlements.filter((s) => {
+      if (selectedBranch !== 'All' && String(s.branchId ?? '') !== selectedBranch) return false
+      if (selectedCategory !== 'All' && String(s.categoryId ?? '') !== selectedCategory) return false
+      if (q) {
+        return s.name.toLowerCase().includes(q) || s.empCode.toLowerCase().includes(q)
+      }
+      return true
+    })
+  }, [settlements, selectedBranch, selectedCategory, search])
 
   return (
-    <div className="flex-1 flex flex-col min-h-[calc(100vh-3.75rem)] bg-white font-sans">
-      {/* ── Top Bar ── */}
-      <div className="shrink-0 bg-white border-b border-slate-200 px-3 sm:px-6 py-2.5 shadow-2xs z-30 flex items-center justify-between">
-        <div className="flex items-center gap-1.5 text-[13px] select-none">
-          <span className="font-medium text-slate-500">Payroll</span>
-          <span className="text-slate-300">/</span>
-          <span className="font-medium text-slate-500">Payroll Inputs</span>
-          <span className="text-slate-300">/</span>
-          <span className="font-semibold text-slate-900 text-[17px]">Final Settlement</span>
-        </div>
-
-        <div className="flex items-center gap-3">
-          <div className="text-[12px] text-slate-500">
-            Showing <strong>{filteredSettlements.length}</strong> settlements
-          </div>
-          <PayrollRefreshButton label="Final settlements refreshed" />
-          <ShowHelpButton isOpen={showHelp} onToggle={() => setShowHelp((prev) => !prev)} />
-        </div>
-      </div>
-
-      {/* Page Help Description matching exact requested wording */}
-      <PageHelpBanner isOpen={showHelp}>
-        The Final Settlement page helps you easily handle the settlement process when an employee separates from the organization. Click Settle Chauffeurs to perform the final settlement process of an employee. Once the settlement is processed, the settlement sheets are automatically generated and ready for delivery!
-      </PageHelpBanner>
-
-      {/* Super Admin Branch & Category Filters */}
-      <PayrollSuperAdminFilters
-        selectedBranch={selectedBranch}
-        onBranchChange={setSelectedBranch}
-        selectedCategory={selectedCategory}
-        onCategoryChange={setSelectedCategory}
-        search={search}
-        onSearchChange={setSearch}
-        searchPlaceholder="Search emp code, name, or settlement ID..."
-        rightContent={
-          <button
-            type="button"
-            onClick={handleOpenAddModal}
-            className="h-8 px-3 py-1 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-lg shadow-2xs transition-colors cursor-pointer flex items-center gap-1"
-          >
-            <span className="material-symbols-outlined text-[15px]">verified_user</span>
-            <span>Settle Chauffeurs</span>
-          </button>
+    <div className="flex-1 flex flex-col min-h-[calc(100vh-3.75rem)] bg-white font-['Inter',sans-serif]">
+      <PageTopBar
+        breadcrumbs={['Payroll', 'Payroll Inputs', 'Final Settlement']}
+        countText={
+          <>
+            Showing <strong className="text-slate-800">{filteredList.length}</strong> settlements
+          </>
+        }
+        onRefresh={() => void fetchSettlements()}
+        refreshing={loading}
+        showHelp={showHelp}
+        onToggleHelp={() => setShowHelp((prev) => !prev)}
+        actions={
+          canEdit ? (
+            <button
+              type="button"
+              onClick={handleOpenAddModal}
+              className="h-9 px-3.5 text-[13px] font-semibold text-white bg-[#e11d48] hover:bg-[#be123c] rounded-[6px] transition-colors cursor-pointer flex items-center gap-1"
+            >
+              <span className="material-symbols-outlined text-[16px]">add</span>
+              <span>Add Settlement</span>
+            </button>
+          ) : undefined
         }
       />
 
-      {/* ── Full-Width Edge-to-Edge Fluid Table matching Salary Theme ── */}
+      <PageHelpBanner isOpen={showHelp}>
+        Calculate Full &amp; Final Settlements for departing chauffeurs (earned salary, gratuity, leave encashment, minus deductions). Locked settlements are immutable.
+      </PageHelpBanner>
+
+      <PageFilterBar
+        search={search}
+        onSearchChange={setSearch}
+        searchPlaceholder="Search driver name, ID..."
+        branches={branches}
+        selectedBranch={selectedBranch}
+        onBranchChange={setSelectedBranch}
+        isBranchLocked={isBranchLocked}
+        categories={filteredCategories}
+        selectedCategory={selectedCategory}
+        onCategoryChange={setSelectedCategory}
+        isCategoryLocked={isCategoryLocked}
+      />
+
       <div className="flex-1 flex flex-col bg-white overflow-hidden">
         <div className="flex-1 overflow-auto">
-          <table className="w-full text-left border-collapse min-w-[1150px]">
+          <table className="w-full text-left border-collapse min-w-[960px]">
             <thead>
-              <tr className="bg-[#eef2f6] border-b border-slate-300 text-xs font-bold text-slate-700 select-none sticky top-0 z-20">
-                <th className="py-3 px-4 w-28 text-left font-bold border-r border-slate-300/80 cursor-pointer hover:bg-[#e4ebf3] transition-colors group">
-                  <div className="flex items-center justify-between gap-1">
-                    <span>Driver ID</span>
-                    <span className="material-symbols-outlined text-[8px] opacity-0 group-hover:opacity-100 transition-opacity text-slate-700">
-                      arrow_upward
-                    </span>
-                  </div>
-                </th>
-                <th className="py-3 px-4 text-left font-bold border-r border-slate-300/80 cursor-pointer hover:bg-[#e4ebf3] transition-colors group">
-                  <div className="flex items-center justify-between gap-1">
-                    <span>Name</span>
-                    <span className="material-symbols-outlined text-[8px] opacity-0 group-hover:opacity-100 transition-opacity text-slate-700">
-                      arrow_upward
-                    </span>
-                  </div>
-                </th>
-                <th className="py-3 px-4 w-32 text-left font-bold border-r border-slate-300/80 cursor-pointer hover:bg-[#e4ebf3] transition-colors group">
-                  <div className="flex items-center justify-between gap-1">
-                    <span>Leaving Date</span>
-                    <span className="material-symbols-outlined text-[8px] opacity-0 group-hover:opacity-100 transition-opacity text-slate-700">
-                      arrow_upward
-                    </span>
-                  </div>
-                </th>
-                <th className="py-3 px-4 w-32 text-left font-bold border-r border-slate-300/80 cursor-pointer hover:bg-[#e4ebf3] transition-colors group">
-                  <div className="flex items-center justify-between gap-1">
-                    <span>Settlement Date</span>
-                    <span className="material-symbols-outlined text-[8px] opacity-0 group-hover:opacity-100 transition-opacity text-slate-700">
-                      arrow_upward
-                    </span>
-                  </div>
-                </th>
-                <th className="py-3 px-4 text-left font-bold w-28 border-r border-slate-300/80 cursor-pointer hover:bg-[#e4ebf3] transition-colors group">
-                  <div className="flex items-center justify-between gap-1">
-                    <span>Earned Salary</span>
-                    <span className="material-symbols-outlined text-[8px] opacity-0 group-hover:opacity-100 transition-opacity text-slate-700">
-                      arrow_upward
-                    </span>
-                  </div>
-                </th>
-                <th className="py-3 px-4 text-left font-bold w-28 border-r border-slate-300/80 cursor-pointer hover:bg-[#e4ebf3] transition-colors group">
-                  <div className="flex items-center justify-between gap-1">
-                    <span>Gratuity</span>
-                    <span className="material-symbols-outlined text-[8px] opacity-0 group-hover:opacity-100 transition-opacity text-slate-700">
-                      arrow_upward
-                    </span>
-                  </div>
-                </th>
-                <th className="py-3 px-4 text-left font-bold w-36 border-r border-slate-300/80 cursor-pointer hover:bg-[#e4ebf3] transition-colors group">
-                  <div className="flex items-center justify-between gap-1">
-                    <span>Leave Encashment</span>
-                    <span className="material-symbols-outlined text-[8px] opacity-0 group-hover:opacity-100 transition-opacity text-slate-700">
-                      arrow_upward
-                    </span>
-                  </div>
-                </th>
-                <th className="py-3 px-4 text-left font-bold w-28 border-r border-slate-300/80 cursor-pointer hover:bg-[#e4ebf3] transition-colors group">
-                  <div className="flex items-center justify-between gap-1">
-                    <span>Deductions</span>
-                    <span className="material-symbols-outlined text-[8px] opacity-0 group-hover:opacity-100 transition-opacity text-slate-700">
-                      arrow_upward
-                    </span>
-                  </div>
-                </th>
-                <th className="py-3 px-4 text-left font-bold w-28 border-r border-slate-300/80 cursor-pointer hover:bg-[#e4ebf3] transition-colors group text-slate-900">
-                  <div className="flex items-center justify-between gap-1">
-                    <span>Net Pay</span>
-                    <span className="material-symbols-outlined text-[8px] opacity-0 group-hover:opacity-100 transition-opacity text-slate-700">
-                      arrow_upward
-                    </span>
-                  </div>
-                </th>
-                <th className="py-3 px-4 text-left font-bold w-32 border-r border-slate-300/80 cursor-pointer hover:bg-[#e4ebf3] transition-colors group">
-                  <div className="flex items-center justify-between gap-1">
-                    <span>Processed On</span>
-                    <span className="material-symbols-outlined text-[8px] opacity-0 group-hover:opacity-100 transition-opacity text-slate-700">
-                      arrow_upward
-                    </span>
-                  </div>
-                </th>
-                <th className="py-3 px-4 text-left font-bold w-28 border-r border-slate-300/80">
-                  <span>Status</span>
-                </th>
-                <th className="py-3 px-4 text-left font-bold w-32">Actions</th>
+              <tr className="bg-[#eef2f6] border-b border-slate-300 text-[12px] font-semibold text-slate-700 select-none sticky top-0 z-20">
+                <th className="py-3 px-4 w-28 border-r border-slate-300/80">Driver ID</th>
+                <th className="py-3 px-4 border-r border-slate-300/80">Name</th>
+                <th className="py-3 px-4 w-28 border-r border-slate-300/80">Leaving Date</th>
+                <th className="py-3 px-4 w-28 border-r border-slate-300/80">Settlement Date</th>
+                <th className="py-3 px-4 text-right w-28 border-r border-slate-300/80">Earned</th>
+                <th className="py-3 px-4 text-right w-24 border-r border-slate-300/80">Gratuity</th>
+                <th className="py-3 px-4 text-right w-28 border-r border-slate-300/80">Leave Enc.</th>
+                <th className="py-3 px-4 text-right w-28 border-r border-slate-300/80">Deductions</th>
+                <th className="py-3 px-4 text-right w-32 border-r border-slate-300/80">Net Pay</th>
+                <th className="py-3 px-4 text-center w-24 border-r border-slate-300/80">Status</th>
+                {canEdit && <th className="py-3 px-4 text-center w-28">Actions</th>}
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 text-xs">
-              {filteredSettlements.map((s) => (
-                <tr key={s.id} className="hover:bg-slate-50/80 transition-colors">
-                  <td className="py-3.5 px-4 font-normal text-slate-900 border-r border-slate-100">{s.empCode}</td>
-                  <td className="py-3.5 px-4 font-normal text-slate-900 border-r border-slate-100">{s.name}</td>
-                  <td className="py-3.5 px-4 font-normal text-slate-900 border-r border-slate-100">{s.leavingDate}</td>
-                  <td className="py-3.5 px-4 font-normal text-slate-900 border-r border-slate-100">{s.settlementDate}</td>
-                  <td className="py-3.5 px-4 text-right font-normal text-slate-900 border-r border-slate-100">
-                    ₹{s.earnedSalary.toLocaleString('en-IN')}
-                  </td>
-                  <td className="py-3.5 px-4 text-right font-normal text-slate-900 border-r border-slate-100">
-                    ₹{s.gratuity.toLocaleString('en-IN')}
-                  </td>
-                  <td className="py-3.5 px-4 text-right font-normal text-slate-900 border-r border-slate-100">
-                    ₹{s.leaveEncashment.toLocaleString('en-IN')}
-                  </td>
-                  <td className="py-3.5 px-4 text-right font-normal text-slate-900 border-r border-slate-100">
-                    -₹{s.deductions.toLocaleString('en-IN')}
-                  </td>
-                  <td className="py-3.5 px-4 text-right font-normal text-slate-900 border-r border-slate-100">
-                    ₹{s.netPay.toLocaleString('en-IN')}
-                  </td>
-                  <td className="py-3.5 px-4 text-left font-normal text-slate-900 border-r border-slate-100">
-                    {s.processedOn}
-                  </td>
-                  <td className="py-3.5 px-4 text-left border-r border-slate-100">
-                    <span
-                      className={`px-2 py-0.5 rounded text-[10px] font-normal ${
-                        s.isLocked
-                          ? 'bg-slate-100 text-slate-800 border border-slate-200'
-                          : 'bg-amber-50 text-amber-800 border border-amber-200'
-                      }`}
-                    >
-                      {s.isLocked ? 'Completed' : 'Incomplete'}
-                    </span>
-                  </td>
-                  <td className="py-3.5 px-4 text-left">
-                    <div className="flex items-center justify-start gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => handleOpenEditModal(s)}
-                        title="Edit"
-                        className="p-1 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded transition-colors cursor-pointer"
-                      >
-                        <span className="material-symbols-outlined text-[16px]">edit</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDownloadSheet(s)}
-                        title="Print"
-                        className="p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded transition-colors cursor-pointer"
-                      >
-                        <span className="material-symbols-outlined text-[16px]">print</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSettlements((prev) => prev.filter((item) => item.id !== s.id))
-                          showToast(`Deleted settlement for ${s.name}`, 'info')
-                        }}
-                        title="Delete"
-                        className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors cursor-pointer"
-                      >
-                        <span className="material-symbols-outlined text-[16px]">delete</span>
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-
-              {filteredSettlements.length === 0 && (
+            <tbody className="divide-y divide-slate-200 text-[13px] text-slate-800">
+              {loading ? (
                 <tr>
-                  <td colSpan={12} className="py-12 text-center text-slate-400 text-xs">
-                    No settlement records found.
+                  <td colSpan={canEdit ? 11 : 10} className="py-12 text-center text-slate-500">
+                    Loading final settlements...
                   </td>
                 </tr>
+              ) : filteredList.length === 0 ? (
+                <tr>
+                  <td colSpan={canEdit ? 11 : 10} className="py-12 text-center text-slate-400">
+                    No final settlements found.
+                  </td>
+                </tr>
+              ) : (
+                filteredList.map((s) => (
+                  <tr key={s.id} className="hover:bg-slate-50/80 transition-colors">
+                    <td className="py-2.5 px-4 font-mono text-[12px] text-slate-600 border-r border-slate-200/80">
+                      {s.empCode}
+                    </td>
+                    <td className="py-2.5 px-4 font-semibold text-slate-900 border-r border-slate-200/80">
+                      {s.name}
+                    </td>
+                    <td className="py-2.5 px-4 font-mono text-[12px] border-r border-slate-200/80">
+                      {s.leavingDate || '—'}
+                    </td>
+                    <td className="py-2.5 px-4 font-mono text-[12px] border-r border-slate-200/80">
+                      {s.settlementDate || '—'}
+                    </td>
+                    <td className="py-2.5 px-4 text-right tabular-nums border-r border-slate-200/80">
+                      ₹{s.earnedSalary.toLocaleString('en-IN')}
+                    </td>
+                    <td className="py-2.5 px-4 text-right tabular-nums border-r border-slate-200/80">
+                      ₹{s.gratuity.toLocaleString('en-IN')}
+                    </td>
+                    <td className="py-2.5 px-4 text-right tabular-nums border-r border-slate-200/80">
+                      ₹{s.leaveEncashment.toLocaleString('en-IN')}
+                    </td>
+                    <td className="py-2.5 px-4 text-right tabular-nums text-rose-700 border-r border-slate-200/80">
+                      ₹{s.deductions.toLocaleString('en-IN')}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-semibold text-slate-900 tabular-nums border-r border-slate-200/80">
+                      ₹{s.netPay.toLocaleString('en-IN')}
+                    </td>
+                    <td className="py-2.5 px-4 text-center border-r border-slate-200/80">
+                      <span
+                        className={`inline-flex px-2 py-0.5 text-[11px] font-semibold rounded-[5px] ${
+                          s.isLocked
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : 'bg-amber-50 text-amber-800 border border-amber-200'
+                        }`}
+                      >
+                        {s.isLocked ? 'Settled' : 'Draft'}
+                      </span>
+                    </td>
+                    {canEdit && (
+                      <td className="py-2.5 px-4 text-center">
+                        {!s.isLocked ? (
+                          <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEditModal(s)}
+                              className="text-slate-600 hover:text-slate-900 text-[12px] font-medium cursor-pointer"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDelete(s)}
+                              className="text-rose-600 hover:text-rose-800 text-[12px] font-medium cursor-pointer"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">Locked</span>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                ))
               )}
             </tbody>
           </table>
         </div>
       </div>
 
-      {/* ── Modal: Settle Employee ── */}
       {showModal && (
-        <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md p-5 flex flex-col gap-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h3 className="text-sm font-bold text-slate-900">Settle Employee</h3>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowModal(false)
-                  setEditingId(null)
-                }}
-                className="text-slate-400 hover:text-slate-700 cursor-pointer"
-              >
-                ✕
-              </button>
-            </div>
-
-            <form onSubmit={handleSettle} className="flex flex-col gap-3 text-xs">
+        <Modal
+          isOpen={showModal}
+          onClose={() => setShowModal(false)}
+          title={editingId ? 'Edit Final Settlement' : 'Add Final Settlement'}
+        >
+          <form onSubmit={handleSaveSettlement} className="space-y-4">
+            {!editingId && (
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Select Driver</label>
+                <label className="block text-[12px] font-medium text-slate-700 mb-1">Driver</label>
                 <select
-                  value={form.empCode}
-                  onChange={(e) => setForm({ ...form, empCode: e.target.value })}
-                  className="w-full h-8 px-2.5 rounded-lg border border-slate-200 bg-white"
+                  value={form.driverId}
+                  onChange={(e) => setForm((p) => ({ ...p, driverId: e.target.value }))}
+                  className="w-full h-9 px-3 border border-slate-300 rounded-[6px] text-[13px]"
                 >
-                  {STEADY_DRIVERS.map((d) => (
-                    <option key={d.empCode} value={d.empCode}>
-                      {d.name} ({d.empCode}) — {d.branch}
+                  {driverOptions.map((d) => (
+                    <option key={d.driver_id} value={d.driver_id}>
+                      {d.emp_code} — {d.name}
                     </option>
                   ))}
                 </select>
               </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Leaving Date</label>
-                  <input
-                    type="text"
-                    value={form.leavingDate}
-                    onChange={(e) => setForm({ ...form, leavingDate: e.target.value })}
-                    className="w-full h-8 px-2.5 rounded-lg border border-slate-200"
-                    placeholder="e.g. 30 Nov 2026"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Settlement Date</label>
-                  <input
-                    type="text"
-                    value={form.settlementDate}
-                    onChange={(e) => setForm({ ...form, settlementDate: e.target.value })}
-                    className="w-full h-8 px-2.5 rounded-lg border border-slate-200"
-                    placeholder="e.g. 05 Dec 2026"
-                  />
-                </div>
+            )}
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[12px] font-medium text-slate-700 mb-1">Leaving Date</label>
+                <DatePicker
+                  value={form.leavingDate}
+                  onChange={(v) => setForm((p) => ({ ...p, leavingDate: v }))}
+                />
               </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Earned Salary (₹)</label>
-                  <input
-                    type="number"
-                    value={form.earnedSalary}
-                    onChange={(e) => setForm({ ...form, earnedSalary: Number(e.target.value) })}
-                    className="w-full h-8 px-2.5 rounded-lg border border-slate-200"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Gratuity Amount (₹)</label>
-                  <input
-                    type="number"
-                    value={form.gratuity}
-                    onChange={(e) => setForm({ ...form, gratuity: Number(e.target.value) })}
-                    className="w-full h-8 px-2.5 rounded-lg border border-slate-200"
-                  />
-                </div>
+              <div>
+                <label className="block text-[12px] font-medium text-slate-700 mb-1">Settlement Date</label>
+                <DatePicker
+                  value={form.settlementDate}
+                  onChange={(v) => setForm((p) => ({ ...p, settlementDate: v }))}
+                />
               </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Leave Encashment (₹)</label>
-                  <input
-                    type="number"
-                    value={form.leaveEncashment}
-                    onChange={(e) => setForm({ ...form, leaveEncashment: Number(e.target.value) })}
-                    className="w-full h-8 px-2.5 rounded-lg border border-slate-200"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Deductions/Loans (₹)</label>
-                  <input
-                    type="number"
-                    value={form.deductions}
-                    onChange={(e) => setForm({ ...form, deductions: Number(e.target.value) })}
-                    className="w-full h-8 px-2.5 rounded-lg border border-slate-200"
-                  />
-                </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[12px] font-medium text-slate-700 mb-1">Earned Salary (₹)</label>
+                <input
+                  type="number"
+                  value={form.earnedSalary}
+                  onChange={(e) => setForm((p) => ({ ...p, earnedSalary: Number(e.target.value) }))}
+                  className="w-full h-9 px-3 border border-slate-300 rounded-[6px] text-[13px]"
+                />
               </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Processed On</label>
-                  <input
-                    type="text"
-                    value={form.processedOn}
-                    onChange={(e) => setForm({ ...form, processedOn: e.target.value })}
-                    className="w-full h-8 px-2.5 rounded-lg border border-slate-200"
-                    placeholder="e.g. 04 Nov 2026"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Status</label>
-                  <select
-                    value={form.isLocked ? 'Completed' : 'Incomplete'}
-                    onChange={(e) => setForm({ ...form, isLocked: e.target.value === 'Completed' })}
-                    className="w-full h-8 px-2.5 rounded-lg border border-slate-200 bg-white"
-                  >
-                    <option value="Incomplete">Incomplete</option>
-                    <option value="Completed">Completed</option>
-                  </select>
-                </div>
+              <div>
+                <label className="block text-[12px] font-medium text-slate-700 mb-1">Gratuity (₹)</label>
+                <input
+                  type="number"
+                  value={form.gratuity}
+                  onChange={(e) => setForm((p) => ({ ...p, gratuity: Number(e.target.value) }))}
+                  className="w-full h-9 px-3 border border-slate-300 rounded-[6px] text-[13px]"
+                />
               </div>
-
-              <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 flex items-center justify-between">
-                <div>
-                  <span className="text-rose-950 font-bold block">Net Full & Final Settlement:</span>
-                  <span className="text-[10px] text-rose-700">Auto-generates printable clearance sheet</span>
-                </div>
-                <span className="font-bold text-rose-800 text-base">
-                  ₹{computedNet.toLocaleString('en-IN')}
-                </span>
+              <div>
+                <label className="block text-[12px] font-medium text-slate-700 mb-1">Leave Encashment (₹)</label>
+                <input
+                  type="number"
+                  value={form.leaveEncashment}
+                  onChange={(e) => setForm((p) => ({ ...p, leaveEncashment: Number(e.target.value) }))}
+                  className="w-full h-9 px-3 border border-slate-300 rounded-[6px] text-[13px]"
+                />
               </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowModal(false)
-                    setEditingId(null)
-                  }}
-                  className="px-3.5 py-1.5 font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-1.5 font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-lg cursor-pointer shadow-xs"
-                >
-                  {editingId ? 'Save Changes' : 'Confirm Settlement'}
-                </button>
+              <div>
+                <label className="block text-[12px] font-medium text-slate-700 mb-1">Deductions (₹)</label>
+                <input
+                  type="number"
+                  value={form.deductions}
+                  onChange={(e) => setForm((p) => ({ ...p, deductions: Number(e.target.value) }))}
+                  className="w-full h-9 px-3 border border-slate-300 rounded-[6px] text-[13px]"
+                />
               </div>
-            </form>
-          </div>
-        </div>
+            </div>
+            <label className="flex items-center gap-2 text-[13px] text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.isLocked}
+                onChange={(e) => setForm((p) => ({ ...p, isLocked: e.target.checked }))}
+              />
+              <span>Lock settlement (mark as Settled)</span>
+            </label>
+            <div className="p-3 bg-slate-50 rounded-[6px] border border-slate-200 flex justify-between items-center text-[13px]">
+              <span className="font-medium text-slate-600">Net Payable</span>
+              <span className="font-bold text-slate-900">₹{computedNet.toLocaleString('en-IN')}</span>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowModal(false)}
+                className="h-9 px-4 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-[6px] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="h-9 px-4 text-[13px] font-semibold text-white bg-[#e11d48] hover:bg-[#be123c] rounded-[6px] cursor-pointer disabled:opacity-50"
+              >
+                {submitting ? 'Saving...' : 'Save Settlement'}
+              </button>
+            </div>
+          </form>
+        </Modal>
       )}
     </div>
   )

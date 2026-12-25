@@ -1,15 +1,17 @@
 import calendar
 import csv
 from datetime import date, datetime
+from decimal import Decimal
 from django.db import transaction
 from django.db.models import Q
 from django.http import HttpResponse
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.accounts.authentication import AdminJWTAuthentication
-from apps.accounts.rbac import RBACPermission, has_perm, is_branch_allowed
+from apps.accounts.rbac import RBACPermission, has_perm, is_branch_allowed, is_category_allowed
 from apps.chauffeur_management.attendance.models import AttendanceMaster, HolidayList
 from apps.chauffeur_management.attendance.rulebook import evaluate_driver_day_attendance, ist_today
 from apps.chauffeur_management.attendance.tasks import run_auto_marking_for_date_task
@@ -35,6 +37,10 @@ def _serialize_master(m: AttendanceMaster) -> dict:
         "allowance_details": m.allowance_details or [],
         "is_flagged": m.is_flagged,
         "flag_mask": m.flag_mask,
+        "flag_resolution": m.flag_resolution,
+        "resolution_reason": m.resolution_reason,
+        "resolved_by_id": m.resolved_by_id,
+        "resolved_at": m.resolved_at.isoformat() if m.resolved_at else None,
         "auto_marked": m.auto_marked,
         "locked_by_override": m.locked_by_override,
         "note": m.note,
@@ -295,6 +301,37 @@ class AdminAttendanceInspectView(APIView):
         })
 
 
+def _apply_manual_status_zeroing(master: AttendanceMaster, driver_id: int, target_date: date) -> None:
+    """Zero out hours, worked_on_offday, and day allowance on manual absent or unworked holiday."""
+    if master.status == "absent":
+        should_zero = True
+    elif master.status == "holiday":
+        has_worked_shift = ShiftPunch.objects.filter(
+            driver_id=driver_id,
+            business_date=target_date,
+        ).exclude(status=ShiftStatus.CANCELLED).exists()
+        should_zero = not has_worked_shift
+    else:
+        should_zero = False
+
+    if should_zero:
+        master.overtime_hours = Decimal("0.00")
+        master.duty_hours_worked = Decimal("0.00")
+        master.worked_on_offday = False
+        master.allowance_amount = Decimal("0.00")
+        master.allowance_details = None
+
+
+def _snapshot_master_values(master: AttendanceMaster) -> dict:
+    return {
+        "status": master.status,
+        "overtime_hours": float(master.overtime_hours or 0),
+        "duty_hours_worked": float(master.duty_hours_worked or 0),
+        "worked_on_offday": bool(master.worked_on_offday),
+        "allowance_amount": float(master.allowance_amount or 0),
+    }
+
+
 class AdminAttendanceDayUpdateView(APIView):
     authentication_classes = [AdminJWTAuthentication]
     permission_classes = [RBACPermission]
@@ -307,7 +344,11 @@ class AdminAttendanceDayUpdateView(APIView):
         if not driver_id or not target_date:
             return Response({"detail": "driver_id and date are required."}, status=status.HTTP_400_BAD_REQUEST)
         driver = Driver.objects.filter(id=int(driver_id)).first()
-        if not driver or not is_branch_allowed(request.user, driver.branch_id):
+        if (
+            not driver
+            or not is_branch_allowed(request.user, driver.branch_id)
+            or not is_category_allowed(request.user, driver.ride_category_id)
+        ):
             return Response({"detail": "Driver not found."}, status=status.HTTP_404_NOT_FOUND)
 
         with transaction.atomic():
@@ -316,7 +357,7 @@ class AdminAttendanceDayUpdateView(APIView):
                 date=target_date,
                 defaults={"branch_id": driver.branch_id, "status": "present"},
             )
-            old_status = master.status
+            old_vals = _snapshot_master_values(master)
             if "status" in request.data:
                 master.status = request.data["status"]
             if "allowance_amount" in request.data:
@@ -326,6 +367,10 @@ class AdminAttendanceDayUpdateView(APIView):
             if request.data.get("waive_flags"):
                 master.is_flagged = False
                 master.flag_mask = 0
+                master.flag_resolution = "approved"
+                master.resolved_by = request.user
+                master.resolved_at = timezone.now()
+            _apply_manual_status_zeroing(master, driver.id, target_date)
             master.locked_by_override = True
             master.updated_by = request.user
             master.save()
@@ -339,8 +384,8 @@ class AdminAttendanceDayUpdateView(APIView):
                     "business_date": target_date.isoformat(),
                     "admin_id": request.user.id,
                     "reason": request.data.get("reason") or request.data.get("note") or "Admin override",
-                    "old_values": {"status": old_status},
-                    "new_values": {"status": master.status},
+                    "old_values": old_vals,
+                    "new_values": _snapshot_master_values(master),
                 },
             )
             AuditLog.objects.create(
@@ -348,9 +393,127 @@ class AdminAttendanceDayUpdateView(APIView):
                 action="attendance_override",
                 target_type="attendance",
                 target_id=master.id,
-                details={"driver_id": driver.id, "date": target_date.isoformat(), "status": master.status},
+                details={
+                    "driver_id": driver.id,
+                    "date": target_date.isoformat(),
+                    "old_values": old_vals,
+                    **_snapshot_master_values(master),
+                },
             )
+        from apps.payroll_processing.services import recalculate_unlocked_payroll_for_driver_month
+        recalculate_unlocked_payroll_for_driver_month(driver.id, target_date)
         return Response(_serialize_master(master))
+
+
+class AdminAttendanceFlagResolveView(APIView):
+    """POST /v1/admin/attendance/resolve-flag — approve or reject flagged days only."""
+
+    authentication_classes = [AdminJWTAuthentication]
+    permission_classes = [RBACPermission]
+
+    def post(self, request):
+        if not (has_perm(request.user, "approve_flagged_attendance") or has_perm(request.user, "edit_attendance")):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+
+        driver_id = request.data.get("driver_id")
+        target_date = parse_iso_date(request.data.get("date"), "date")
+        if not driver_id or not target_date:
+            return Response({"detail": "driver_id and date are required."}, status=status.HTTP_400_BAD_REQUEST)
+        driver = Driver.objects.filter(id=int(driver_id)).first()
+        if (
+            not driver
+            or not is_branch_allowed(request.user, driver.branch_id)
+            or not is_category_allowed(request.user, driver.ride_category_id)
+        ):
+            return Response({"detail": "Driver not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        action = str(request.data.get("action") or "").strip().lower()
+        if action not in ("approve", "reject"):
+            return Response({"detail": "action must be 'approve' or 'reject'."}, status=status.HTTP_400_BAD_REQUEST)
+
+        reason = str(request.data.get("reason") or "").strip()
+        if not reason:
+            return Response({"detail": "A non-empty reason is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        with transaction.atomic():
+            master, _ = AttendanceMaster.objects.get_or_create(
+                driver=driver,
+                date=target_date,
+                defaults={"branch_id": driver.branch_id, "status": "present"},
+            )
+            old_vals = _snapshot_master_values(master)
+            old_status = master.status
+            old_resolution = master.flag_resolution
+            now_ts = timezone.now()
+
+            if action == "approve":
+                master.status = "overtime" if master.overtime_hours > 0 else "present"
+                master.flag_resolution = "approved"
+            else:
+                master.status = "absent"
+                master.flag_resolution = "rejected"
+                _apply_manual_status_zeroing(master, driver.id, target_date)
+
+            master.is_flagged = False
+            master.flag_mask = 0
+            master.resolution_reason = reason[:255]
+            master.resolved_by = request.user
+            master.resolved_at = now_ts
+            if not master.note:
+                master.note = reason[:255]
+            master.locked_by_override = True
+            master.updated_by = request.user
+            master.save()
+
+            post_lock_arrear_needed = False
+            if action == "approve":
+                from apps.payroll_processing.models import PayrollRun, PayrollRunStatus
+                ym = target_date.year * 100 + target_date.month
+                post_lock_arrear_needed = PayrollRun.objects.filter(
+                    pay_month=ym,
+                    status__in=[PayrollRunStatus.LOCKED, PayrollRunStatus.PUBLISHED, PayrollRunStatus.PAID],
+                    lines__driver_id=driver.id,
+                ).exists()
+
+            audit_action = "flag_approved" if action == "approve" else "flag_rejected"
+            emit_outbox_event(
+                "ATTENDANCE",
+                master.id,
+                "FLAG_REJECTED" if action == "reject" else "FLAG_RESOLVED",
+                {
+                    "driver_id": driver.id,
+                    "business_date": target_date.isoformat(),
+                    "admin_id": request.user.id,
+                    "action": action,
+                    "reason": reason,
+                    "old_values": {**old_vals, "flag_resolution": old_resolution},
+                    "new_values": {**_snapshot_master_values(master), "flag_resolution": master.flag_resolution},
+                    "post_lock_arrear_needed": post_lock_arrear_needed,
+                },
+            )
+            AuditLog.objects.create(
+                admin=request.user,
+                action=audit_action,
+                target_type="attendance",
+                target_id=master.id,
+                details={
+                    "driver_id": driver.id,
+                    "date": target_date.isoformat(),
+                    "old_status": old_status,
+                    "old_values": old_vals,
+                    "status": master.status,
+                    "flag_resolution": master.flag_resolution,
+                    "reason": reason,
+                    "overtime_hours": float(master.overtime_hours or 0),
+                    "duty_hours_worked": float(master.duty_hours_worked or 0),
+                    "post_lock_arrear_needed": post_lock_arrear_needed,
+                },
+            )
+        from apps.payroll_processing.services import recalculate_unlocked_payroll_for_driver_month
+        recalculate_unlocked_payroll_for_driver_month(driver.id, target_date)
+        data = _serialize_master(master)
+        data["post_lock_arrear_needed"] = post_lock_arrear_needed
+        return Response(data)
 
 
 class AdminAttendanceBulkUpdateView(APIView):
@@ -369,21 +532,45 @@ class AdminAttendanceBulkUpdateView(APIView):
             for item in updates:
                 drv = Driver.objects.filter(id=int(item["driver_id"])).first()
                 t_date = parse_iso_date(item.get("date"), "date")
-                if not drv or not t_date or not is_branch_allowed(request.user, drv.branch_id):
+                if (
+                    not drv
+                    or not t_date
+                    or not is_branch_allowed(request.user, drv.branch_id)
+                    or not is_category_allowed(request.user, drv.ride_category_id)
+                ):
                     continue
                 master, _ = AttendanceMaster.objects.get_or_create(
                     driver=drv,
                     date=t_date,
                     defaults={"branch_id": drv.branch_id, "status": item.get("status", "present")},
                 )
+                old_vals = _snapshot_master_values(master)
                 if "status" in item:
                     master.status = item["status"]
                 if "note" in item:
                     master.note = item["note"]
+                _apply_manual_status_zeroing(master, drv.id, t_date)
                 master.locked_by_override = True
                 master.updated_by = request.user
                 master.save()
+                AuditLog.objects.create(
+                    admin=request.user,
+                    action="attendance_override",
+                    target_type="attendance",
+                    target_id=master.id,
+                    details={
+                        "driver_id": drv.id,
+                        "date": t_date.isoformat(),
+                        "old_values": old_vals,
+                        **_snapshot_master_values(master),
+                    },
+                )
                 saved += 1
+        from apps.payroll_processing.services import recalculate_unlocked_payroll_for_driver_month
+        for item in updates:
+            t_date = parse_iso_date(item.get("date"), "date")
+            if t_date and item.get("driver_id"):
+                recalculate_unlocked_payroll_for_driver_month(int(item["driver_id"]), t_date)
         return Response({"updated": saved})
 
 

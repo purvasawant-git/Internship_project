@@ -154,7 +154,7 @@ class DriverPunchInView(APIView):
             if req_id:
                 cache.set(f"idem:{req_id}", shift.id, timeout=86400)
 
-        evaluate_driver_day_attendance(driver, today)
+        evaluate_driver_day_attendance(driver, today, punch_changed=True)
         return Response({"detail": "Punched in successfully.", "shift": serialize_shift(shift)})
 
 
@@ -205,7 +205,7 @@ class DriverPunchOutView(APIView):
             if req_id:
                 cache.set(f"idem:{req_id}", shift.id, timeout=86400)
 
-        evaluate_driver_day_attendance(driver, shift.business_date)
+        evaluate_driver_day_attendance(driver, shift.business_date, punch_changed=True)
         return Response({"detail": "Punched out successfully.", "shift": serialize_shift(shift)})
 
 
@@ -225,7 +225,7 @@ class DriverCancelPunchView(APIView):
             shift.status = ShiftStatus.CANCELLED
             shift.version += 1
             shift.save(update_fields=["status", "version"])
-        evaluate_driver_day_attendance(driver, shift.business_date)
+        evaluate_driver_day_attendance(driver, shift.business_date, punch_changed=True)
         return Response({"detail": "Punch cancelled."})
 
 

@@ -1,6 +1,12 @@
+from datetime import date
 from decimal import Decimal
 from django.conf import settings
+from django.contrib.postgres.constraints import ExclusionConstraint
+from django.contrib.postgres.fields import RangeOperators
+from django.core.validators import MinValueValidator
 from django.db import models
+from django.db.models import F, Func, Q
+from apps.accounts.models import Branch
 from apps.drivers.models import Driver
 
 
@@ -96,3 +102,59 @@ class LeavePolicySetting(models.Model):
     def get_monthly_rate(cls) -> Decimal:
         obj = cls.objects.order_by("id").first()
         return obj.leave_granted_per_month if obj else Decimal("2.50")
+
+
+class OffdayAllowanceRule(models.Model):
+    """Effective-dated off-day special allowance per branch (OT-3)."""
+
+    branch = models.ForeignKey(
+        Branch,
+        on_delete=models.CASCADE,
+        related_name="offday_allowance_rules",
+        db_column="branch_id",
+    )
+    offday_special_allowance = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.00"))],
+    )
+    effective_from = models.DateField(default=date(2025, 1, 1), db_index=True)
+    effective_to = models.DateField(null=True, blank=True, db_index=True)
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="offday_allowance_updates",
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "offday_allowance_rules"
+        default_permissions = ()
+        ordering = ["-effective_from", "-id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(offday_special_allowance__gte=Decimal("0.00")),
+                name="chk_offday_allowance_non_neg",
+            ),
+            models.CheckConstraint(
+                condition=Q(effective_to__isnull=True) | Q(effective_to__gt=F("effective_from")),
+                name="chk_offday_allowance_eff_range",
+            ),
+            ExclusionConstraint(
+                name="excl_offday_allowance_branch_no_overlap",
+                expressions=[
+                    ("branch", RangeOperators.EQUAL),
+                    (
+                        Func(
+                            F("effective_from"),
+                            Func(F("effective_to"), models.Value(date(9999, 12, 31)), function="COALESCE"),
+                            models.Value("[)"),
+                            function="daterange",
+                        ),
+                        RangeOperators.OVERLAPS,
+                    ),
+                ],
+            ),
+        ]

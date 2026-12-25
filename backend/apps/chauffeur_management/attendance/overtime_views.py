@@ -9,7 +9,7 @@ from rest_framework.views import APIView
 from apps.accounts.authentication import AdminJWTAuthentication
 from apps.accounts.rbac import RBACPermission, has_perm
 from apps.chauffeur_management.attendance.models import AttendanceMaster
-from apps.chauffeur_management.attendance.rulebook import ist_today
+from apps.chauffeur_management.attendance.rulebook import REVIEW_FLAG_MASK, ist_today
 from apps.core.scoping import apply_branch_and_category_scope, parse_iso_date, parse_month_param
 
 
@@ -19,10 +19,9 @@ def _overtime_queryset(request):
     if not start_date or not end_date:
         month_param = request.query_params.get("month")
         if month_param:
-            year, month = parse_month_param(month_param)
-            import calendar
-            start_date = start_date or date_cls(year, month, 1)
-            end_date = end_date or date_cls(year, month, calendar.monthrange(year, month)[1])
+            _, _, m_start, m_end = parse_month_param(month_param, ist_today())
+            start_date = start_date or m_start
+            end_date = end_date or m_end
         else:
             today = ist_today()
             start_date = start_date or (today - timedelta(days=30))
@@ -31,7 +30,10 @@ def _overtime_queryset(request):
     qs = apply_branch_and_category_scope(
         AttendanceMaster.objects.select_related("driver", "branch", "driver__ride_category")
         .filter(date__gte=start_date, date__lte=end_date)
-        .filter(Q(overtime_hours__gt=0) | Q(status="overtime")),
+        .filter(Q(overtime_hours__gt=0) | Q(status="overtime"))
+        .exclude(status="review")
+        .exclude(flag_resolution__in=["pending", "rejected"])
+        .extra(where=[f"NOT (is_flagged = TRUE AND (flag_mask & {REVIEW_FLAG_MASK}) <> 0 AND COALESCE(flag_resolution, '') <> 'approved')"]),
         request.user,
         category_field="driver__ride_category_id",
         requested_branch_id=request.query_params.get("branch_id"),

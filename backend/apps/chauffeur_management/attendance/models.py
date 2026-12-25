@@ -34,6 +34,16 @@ class AttendanceMaster(models.Model):
     allowance_details = models.JSONField(null=True, blank=True)
     is_flagged = models.BooleanField(default=False, db_index=True)
     flag_mask = models.IntegerField(default=0)
+    flag_resolution = models.CharField(max_length=20, null=True, blank=True, db_index=True)
+    resolution_reason = models.CharField(max_length=255, null=True, blank=True)
+    resolved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="attendance_flag_resolutions",
+    )
+    resolved_at = models.DateTimeField(null=True, blank=True, db_index=True)
     auto_marked = models.BooleanField(default=False)
     locked_by_override = models.BooleanField(default=False)
     note = models.CharField(max_length=255, null=True, blank=True)
@@ -54,6 +64,7 @@ class AttendanceMaster(models.Model):
         permissions = [
             ("view_attendance", "Can view attendance matrix"),
             ("edit_attendance", "Can override and waive attendance flags"),
+            ("approve_flagged_attendance", "Can approve or reject flagged attendance days"),
             ("view_live", "Can view live driver map and list"),
         ]
         constraints = [

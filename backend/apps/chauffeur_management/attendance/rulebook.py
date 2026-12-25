@@ -23,6 +23,8 @@ FLAG_MISSING_PUNCH_OUT = 1 << 5
 FLAG_OVERTIME = 1 << 6
 FLAG_WORKED_ON_OFFDAY = 1 << 7
 
+REVIEW_FLAG_MASK = FLAG_MOCK_GPS | FLAG_MISSING_PUNCH_OUT | FLAG_SHORTFALL
+
 
 def ist_today() -> date:
     return datetime.now(IST).date()
@@ -62,6 +64,14 @@ def resolve_driver_config(driver: Driver) -> dict:
         cfg["default_shift_start"] = driver.custom_reporting_from
     if driver.custom_reporting_to:
         cfg["default_shift_end"] = driver.custom_reporting_to
+    if driver.custom_reporting_from and driver.custom_reporting_to:
+        start_t = _parse_hhmm(driver.custom_reporting_from, time(9, 0))
+        end_t = _parse_hhmm(driver.custom_reporting_to, time(18, 0))
+        start_mins = start_t.hour * 60 + start_t.minute
+        end_mins = end_t.hour * 60 + end_t.minute
+        if end_mins <= start_mins:
+            end_mins += 24 * 60
+        cfg["default_duty_hours"] = round((end_mins - start_mins) / 60.0, 4)
 
     cfg.setdefault("default_shift_start", "09:00")
     cfg.setdefault("default_shift_end", "18:00")
@@ -86,9 +96,17 @@ def compute_day_allowances(driver: Driver, target_date: date, duty_minutes: int,
     return total.quantize(Decimal("0.01")), details
 
 
-def evaluate_driver_day_attendance(driver: Driver, target_date: date, force_reevaluate: bool = False) -> AttendanceMaster:
+def evaluate_driver_day_attendance(
+    driver: Driver,
+    target_date: date,
+    force_reevaluate: bool = False,
+    punch_changed: bool = False,
+) -> AttendanceMaster:
     existing = AttendanceMaster.objects.filter(driver=driver, date=target_date).first()
-    if existing and existing.locked_by_override and not force_reevaluate:
+    had_decision = bool(
+        existing and (existing.locked_by_override or existing.flag_resolution in ("approved", "rejected"))
+    )
+    if had_decision and not punch_changed:
         return existing
 
     cfg = resolve_driver_config(driver)
@@ -136,6 +154,7 @@ def evaluate_driver_day_attendance(driver: Driver, target_date: date, force_reev
         shortfall_allowed = int(cfg.get("allowed_shortfall_mins") or 15)
         sched_start = datetime.combine(target_date, _parse_hhmm(cfg.get("default_shift_start"), time(9, 0)), tzinfo=IST)
 
+        has_auto_closed = False
         for s in shifts:
             if s.in_is_mocked or s.out_is_mocked:
                 flag_mask |= FLAG_MOCK_GPS
@@ -143,22 +162,27 @@ def evaluate_driver_day_attendance(driver: Driver, target_date: date, force_reev
                 flag_mask |= FLAG_LOW_ACCURACY
             if s.punch_in_at.astimezone(IST) > sched_start + timedelta(minutes=grace_mins):
                 flag_mask |= FLAG_LATE_IN
+            if s.status == ShiftStatus.AUTO_CLOSED:
+                has_auto_closed = True
+                flag_mask |= FLAG_MISSING_PUNCH_OUT
             if s.punch_out_at:
                 duty_mins += max(0, int((s.punch_out_at - s.punch_in_at).total_seconds() // 60))
             else:
                 flag_mask |= FLAG_MISSING_PUNCH_OUT
 
-        if duty_mins > req_mins:
+        if has_auto_closed:
+            ot_mins = 0
+        elif duty_mins > req_mins:
             ot_mins = duty_mins - req_mins
             flag_mask |= FLAG_OVERTIME
-        elif duty_mins < max(0, req_mins - shortfall_allowed) and (flag_mask & FLAG_MISSING_PUNCH_OUT) == 0:
+        elif not is_offday and duty_mins < max(0, req_mins - shortfall_allowed) and (flag_mask & FLAG_MISSING_PUNCH_OUT) == 0:
             flag_mask |= FLAG_SHORTFALL
 
         if is_offday:
             worked_on_offday = True
             flag_mask |= FLAG_WORKED_ON_OFFDAY
 
-        status_val = "review" if (flag_mask & (FLAG_MOCK_GPS | FLAG_MISSING_PUNCH_OUT | FLAG_SHORTFALL)) else (
+        status_val = "review" if (flag_mask & REVIEW_FLAG_MASK) else (
             "overtime" if ot_mins > 0 else "present"
         )
 
@@ -166,22 +190,36 @@ def evaluate_driver_day_attendance(driver: Driver, target_date: date, force_reev
     ot_hours = (Decimal(ot_mins) / Decimal("60")).quantize(Decimal("0.01"))
     allowance_amt, allowance_details = compute_day_allowances(driver, target_date, duty_mins, worked_on_offday)
 
+    defaults = {
+        "branch_id": driver.branch_id,
+        "status": status_val,
+        "covered_by_leave": covered_by_leave,
+        "worked_on_offday": worked_on_offday,
+        "duty_hours_worked": duty_hours,
+        "overtime_hours": ot_hours,
+        "allowance_amount": allowance_amt if allowance_amt > 0 else Decimal("0.00"),
+        "allowance_details": allowance_details if allowance_amt > 0 else None,
+        "is_flagged": flag_mask != 0,
+        "flag_mask": flag_mask,
+        "flag_resolution": "pending" if status_val == "review" else None,
+        "auto_marked": True,
+        "evaluated_at": datetime.now(IST),
+    }
+
+    if punch_changed and had_decision:
+        defaults["status"] = "review"
+        defaults["is_flagged"] = True
+        defaults["flag_resolution"] = "pending"
+        defaults["locked_by_override"] = False
+        defaults["resolved_by"] = None
+        defaults["resolved_at"] = None
+        defaults["resolution_reason"] = None
+
     master, _ = AttendanceMaster.objects.update_or_create(
         driver=driver,
         date=target_date,
-        defaults={
-            "branch_id": driver.branch_id,
-            "status": status_val,
-            "covered_by_leave": covered_by_leave,
-            "worked_on_offday": worked_on_offday,
-            "duty_hours_worked": duty_hours,
-            "overtime_hours": ot_hours,
-            "allowance_amount": allowance_amt if allowance_amt > 0 else Decimal("0.00"),
-            "allowance_details": allowance_details if allowance_amt > 0 else None,
-            "is_flagged": flag_mask != 0,
-            "flag_mask": flag_mask,
-            "auto_marked": True,
-            "evaluated_at": datetime.now(IST),
-        },
+        defaults=defaults,
     )
+    from apps.payroll_processing.services import recalculate_unlocked_payroll_for_driver_month
+    recalculate_unlocked_payroll_for_driver_month(driver.id, target_date)
     return master

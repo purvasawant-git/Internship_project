@@ -8,6 +8,7 @@ Last verified against code: `b248a67`, 2026-12-16
 | edit_shifts | ✔ | ✔ | ✔ | — | — |
 | view_attendance | ✔ | ✔ | ✔ | ✔ | ✔ |
 | edit_attendance | ✔ | ✔ | — | — | — |
+| approve_flagged_attendance | ✔ | ✔ | ✔ | — | — |
 | view_drivers | ✔ | ✔ | ✔ | ✔ | ✔ |
 | edit_drivers | ✔ | ✔ | — | — | — |
 | view_categories | ✔ | ✔ | ✔ | ✔ | ✔ |

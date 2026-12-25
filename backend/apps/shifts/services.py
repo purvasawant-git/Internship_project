@@ -10,9 +10,15 @@ def get_scheduled_shift_end_and_cutoff(shift: ShiftPunch, cfg: dict | None = Non
         cfg = resolve_driver_config(shift.driver)
     sched_start_t = _parse_hhmm(cfg.get("default_shift_start"), time(9, 0))
     sched_start_dt = datetime.combine(shift.business_date, sched_start_t, tzinfo=IST)
-    req_hours = Decimal(str(cfg.get("default_duty_hours") or "9.00"))
-    required_duty_mins = int(round(float(req_hours) * 60))
-    sched_end_dt = sched_start_dt + timedelta(minutes=required_duty_mins)
+    raw_hours = cfg.get("default_duty_hours")
+    if raw_hours is not None and float(raw_hours) > 0:
+        required_duty_mins = int(round(float(Decimal(str(raw_hours))) * 60))
+        sched_end_dt = sched_start_dt + timedelta(minutes=required_duty_mins)
+    else:
+        sched_end_t = _parse_hhmm(cfg.get("default_shift_end"), time(18, 0))
+        sched_end_dt = datetime.combine(shift.business_date, sched_end_t, tzinfo=IST)
+        if sched_end_dt <= sched_start_dt:
+            sched_end_dt += timedelta(days=1)
     raw_grace = cfg.get("auto_close_after_shift_end_mins")
     grace_mins = int(raw_grace) if raw_grace is not None else 300
     return sched_end_dt, sched_end_dt + timedelta(minutes=grace_mins)
@@ -30,7 +36,7 @@ def auto_close_shift_if_stale(shift: ShiftPunch, now_utc: datetime | None = None
     shift.status = ShiftStatus.AUTO_CLOSED
     shift.version += 1
     shift.save(update_fields=["punch_out_at", "status", "version"])
-    evaluate_driver_day_attendance(shift.driver, shift.business_date)
+    evaluate_driver_day_attendance(shift.driver, shift.business_date, punch_changed=True)
     return True
 
 

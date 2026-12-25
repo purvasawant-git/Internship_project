@@ -47,7 +47,7 @@ export interface AuthUser {
   must_change_password?: boolean
 }
 
-export type ActionType = 'view' | 'create' | 'edit' | 'update' | 'delete' | 'deactivate' | 'export'
+export type ActionType = 'view' | 'create' | 'edit' | 'update' | 'delete' | 'deactivate' | 'export' | 'approve_flagged'
 export type ResourceType =
   | 'operations'
   | 'dashboard'
@@ -111,6 +111,7 @@ const RESOURCE_ACTION_TO_CODENAME: Record<string, string> = {
   'leaves:view': 'view_leave',
   'leaves:edit': 'approve_leave',
   'holidays:edit': 'manage_holidays',
+  'attendance:approve_flagged': 'approve_flagged_attendance',
   'live:view': 'view_live',
   'audit_logs:view': 'view_audit_logs',
 }
