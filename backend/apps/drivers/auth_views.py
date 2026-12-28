@@ -97,6 +97,7 @@ class DriverMeView(APIView):
             "dl_number": prof.dl_number if prof else None,
             "dl_expiry": prof.dl_expiry.isoformat() if (prof and prof.dl_expiry) else None,
             "ride_category": driver.ride_category.name if driver.ride_category_id else None,
+            "default_category": driver.ride_category.name if driver.ride_category_id else None,
             "ride_category_id": driver.ride_category_id,
             "reporting_from": driver.reporting_from,
             "reporting_to": driver.reporting_to,
@@ -201,23 +202,42 @@ class DriverProfileSetupView(APIView):
             if cat:
                 driver.ride_category = cat
                 driver.save(update_fields=["ride_category"])
+        elif request.data.get("default_category"):
+            cat_name = str(request.data["default_category"]).strip()
+            qs = RideCategory.objects.filter(name__iexact=cat_name, is_active=True)
+            cat = (qs.filter(branch_id=driver.branch_id).first() if driver.branch_id else None) or qs.first()
+            if cat:
+                driver.ride_category = cat
+                driver.save(update_fields=["ride_category"])
         return Response({"detail": "Profile updated."})
 
 
 class DriverDefaultCategoryView(APIView):
     authentication_classes = [DriverJWTAuthentication]
 
+    def patch(self, request):
+        return self.post(request)
+
     def post(self, request):
+        driver = request.user.driver_profile
         cat_id = request.data.get("ride_category_id")
-        cat_name = (request.data.get("category") or request.data.get("ride_category") or "").strip()
+        cat_name = (
+            request.data.get("default_category")
+            or request.data.get("category")
+            or request.data.get("ride_category")
+            or ""
+        ).strip()
         cat = None
         if cat_id:
             cat = RideCategory.objects.filter(id=int(cat_id), is_active=True).first()
         elif cat_name:
-            cat = RideCategory.objects.filter(name__iexact=cat_name, is_active=True).first()
+            qs = RideCategory.objects.filter(name__iexact=cat_name, is_active=True)
+            if driver.branch_id:
+                cat = qs.filter(branch_id=driver.branch_id).first() or qs.first()
+            else:
+                cat = qs.first()
         if not cat:
             return Response({"detail": "Category not found."}, status=status.HTTP_404_NOT_FOUND)
-        driver = request.user.driver_profile
         driver.ride_category = cat
         driver.save(update_fields=["ride_category"])
         return Response({"detail": "Default category updated.", "ride_category": cat.name, "ride_category_id": cat.id})

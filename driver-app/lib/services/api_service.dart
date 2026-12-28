@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -27,12 +28,7 @@ class ApiService {
     return const [
       'https://test.autoriders.download',
       'http://127.0.0.1:8000',
-      'http://10.197.51.51:8000',
-      'http://192.168.54.41:8000',
-      'http://192.168.54.51:8000',
       'http://10.0.2.2:8000',
-      'http://192.168.54.30:8000',
-      'http://192.168.54.14:8000',
     ];
   }
 
@@ -69,10 +65,14 @@ class ApiService {
       ),
     );
 
-    // Request interceptor to attach JWT token from memory cache first
+    // Request interceptor to attach JWT token from memory cache first (and refresh proactively if < 2m left)
     dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) async {
+          final path = options.path;
+          if (!path.contains('/v1/auth/login') && !path.contains('/v1/auth/refresh')) {
+            await ensureFreshToken();
+          }
           final token = await getToken();
           if (token != null && token.isNotEmpty) {
             options.headers['Authorization'] = 'Bearer $token';
@@ -118,30 +118,38 @@ class ApiService {
                   e.type == DioExceptionType.connectionTimeout)) {
             final tried = (e.requestOptions.extra['tried_candidates'] as List<String>?) ??
                 <String>[dio.options.baseUrl];
+            final untried = candidateUrls.where((c) => !tried.contains(c)).toList();
 
-            for (final candidate in candidateUrls) {
-              if (!tried.contains(candidate)) {
-                tried.add(candidate);
-                try {
-                  final opts = e.requestOptions;
-                  opts.baseUrl = candidate;
-                  opts.extra['tried_candidates'] = tried;
-                  opts.connectTimeout = const Duration(seconds: 2);
-                  final response = await dio.fetch(opts);
-                  // Connection succeeded! Update baseUrl for all subsequent requests
-                  dio.options.baseUrl = candidate;
-                  return handler.resolve(response);
-                } on DioException catch (candidateErr) {
-                  // If the server answered with an HTTP response (401, 400, 403, 500),
-                  // the host IS REACHABLE! Update baseUrl and return the server error immediately.
-                  if (candidateErr.response != null) {
-                    dio.options.baseUrl = candidate;
-                    return handler.next(candidateErr);
-                  }
-                  continue;
-                } catch (_) {
-                  continue;
+            if (untried.isNotEmpty) {
+              tried.addAll(untried);
+              try {
+                final winner = await Future.any(
+                  untried.map((candidate) async {
+                    final opts = e.requestOptions.copyWith(
+                      baseUrl: candidate,
+                      connectTimeout: const Duration(seconds: 2),
+                      extra: {...e.requestOptions.extra, 'tried_candidates': tried},
+                    );
+                    try {
+                      final response = await dio.fetch(opts);
+                      return (candidate: candidate, response: response, error: null as DioException?);
+                    } on DioException catch (candidateErr) {
+                      if (candidateErr.response != null) {
+                        return (candidate: candidate, response: null as Response<dynamic>?, error: candidateErr);
+                      }
+                      rethrow;
+                    }
+                  }),
+                );
+                dio.options.baseUrl = winner.candidate;
+                if (winner.response != null) {
+                  return handler.resolve(winner.response!);
                 }
+                if (winner.error != null) {
+                  return handler.next(winner.error!);
+                }
+              } catch (_) {
+                // All candidate URLs unreachable
               }
             }
           }
@@ -162,7 +170,8 @@ class ApiService {
     if (e.type == DioExceptionType.connectionError) {
       return 'Cannot reach server. Make sure you are connected to the network.';
     }
-    final detail = e.response?.data?['detail'];
+    final data = e.response?.data;
+    final detail = data is Map ? data['detail'] : null;
     if (detail is String && detail.isNotEmpty) return detail;
     final status = e.response?.statusCode;
     if (status == 401) return 'Wrong mobile number or password. Please try again.';
@@ -170,6 +179,33 @@ class ApiService {
     if (status == 404) return 'Not found. Check server configuration.';
     if (status != null) return 'Server error ($status). Please try again.';
     return 'Unable to connect to server.';
+  }
+
+  /// Proactively refreshes the access token if it expires within [bufferSeconds].
+  Future<void> ensureFreshToken({int bufferSeconds = 120}) async {
+    final token = await getToken();
+    if (token == null || token.isEmpty) return;
+    final exp = _parseJwtExp(token);
+    if (exp == null) return;
+    final nowSecs = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (exp - nowSecs <= bufferSeconds) {
+      await _refreshAccessToken();
+    }
+  }
+
+  static int? _parseJwtExp(String token) {
+    try {
+      final parts = token.split('.');
+      if (parts.length != 3) return null;
+      final normalized = base64Url.normalize(parts[1]);
+      final decoded = jsonDecode(utf8.decode(base64Url.decode(normalized)));
+      if (decoded is Map<String, dynamic>) {
+        final exp = decoded['exp'];
+        if (exp is int) return exp;
+        if (exp is num) return exp.toInt();
+      }
+    } catch (_) {}
+    return null;
   }
 
   Future<String?> _refreshAccessToken() {

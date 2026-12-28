@@ -1,6 +1,7 @@
 from rest_framework import exceptions
 from rest_framework_simplejwt.authentication import JWTAuthentication
-from rest_framework_simplejwt.exceptions import TokenError
+from rest_framework_simplejwt.exceptions import AuthenticationFailed, InvalidToken, TokenError
+from rest_framework_simplejwt.settings import api_settings
 from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
 from rest_framework_simplejwt.tokens import RefreshToken
 
@@ -37,10 +38,27 @@ class AdminJWTAuthentication(JWTAuthentication):
 
 
 class DriverJWTAuthentication(JWTAuthentication):
-    """SimpleJWT authentication for mobile drivers (checks User.is_active & Driver.is_active)."""
+    """SimpleJWT authentication for mobile drivers (checks User.is_active & Driver.is_active in 1 query)."""
 
     def get_user(self, validated_token):
-        user = super().get_user(validated_token)
+        try:
+            user_id = validated_token[api_settings.USER_ID_CLAIM]
+        except KeyError as exc:
+            raise InvalidToken("Token contained no recognizable user identification") from exc
+
+        try:
+            user = (
+                self.user_model.objects.select_related(
+                    "driver_profile",
+                    "driver_profile__branch",
+                    "driver_profile__ride_category",
+                ).get(**{api_settings.USER_ID_FIELD: user_id})
+            )
+        except self.user_model.DoesNotExist as exc:
+            raise AuthenticationFailed("User not found", code="user_not_found") from exc
+
+        if not user.is_active:
+            raise AuthenticationFailed("User is inactive", code="user_inactive")
         if user.user_type != UserType.DRIVER:
             raise exceptions.AuthenticationFailed("Driver access required.")
         driver = getattr(user, "driver_profile", None)

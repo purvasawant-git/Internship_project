@@ -256,4 +256,9 @@ def write_attendance_audit(event: dict[str, Any]) -> None:
 
 def write_time_series_metric(collection_name: str, doc: dict[str, Any]) -> None:
     db = get_mongo_db()
-    db[collection_name].insert_one({**doc, "ts": doc.get("ts") or datetime.now(timezone.utc)})
+    ts_val = doc.get("ts")
+    if isinstance(ts_val, str):
+        ts_val = datetime.fromisoformat(ts_val.replace("Z", "+00:00"))
+    elif ts_val is None:
+        ts_val = datetime.now(timezone.utc)
+    db[collection_name].insert_one({**doc, "ts": ts_val})

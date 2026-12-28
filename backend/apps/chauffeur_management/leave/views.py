@@ -115,6 +115,7 @@ class LeaveCalendarView(APIView):
             DriverLeave.objects.select_related("driver", "driver__branch", "driver__ride_category", "approved_by").filter(
                 from_date__lte=end_date,
                 to_date__gte=start_date,
+                status__in=[LeaveStatus.APPROVED, LeaveStatus.AVAILED],
             ),
             request.user,
             branch_field="driver__branch_id",
@@ -230,6 +231,9 @@ class LeaveDetailView(APIView):
             leave.reason = (request.data.get("reason") or "").strip() or None
         if "status" in request.data and request.data["status"] in dict(LeaveStatus.choices):
             leave.status = request.data["status"]
+            if leave.status in (LeaveStatus.APPROVED, LeaveStatus.REJECTED):
+                leave.approved_by = request.user
+                leave.approved_at = timezone.now()
 
         if leave.duration_type != LeaveDurationType.FULL_DAY and leave.from_date == leave.to_date:
             leave.days = Decimal("0.5")
@@ -396,6 +400,79 @@ class EmployeeLeaveLedgerView(APIView):
 class LeaveGrantBatchView(APIView):
     authentication_classes = [AdminJWTAuthentication]
     permission_classes = [RBACPermission]
+
+    def get(self, request):
+        if not has_perm(request.user, "view_leave"):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+
+        qs = apply_branch_and_category_scope(
+            DriverLeave.objects.select_related(
+                "driver", "driver__branch", "driver__ride_category", "driver__sensitive_profile", "approved_by"
+            ).all(),
+            request.user,
+            branch_field="driver__branch_id",
+            category_field="driver__ride_category_id",
+            requested_branch_id=request.query_params.get("branch_id"),
+        )
+
+        year_param = request.query_params.get("year")
+        if year_param:
+            try:
+                yr = int(year_param)
+                qs = qs.filter(from_date__lte=date(yr, 12, 31), to_date__gte=date(yr, 1, 1))
+            except ValueError:
+                pass
+
+        status_param = (request.query_params.get("status") or "").strip().lower()
+        if status_param and status_param != "all":
+            qs = qs.filter(status=status_param)
+
+        # Put pending mobile requests first, then newest granted/other records
+        rows_list = sorted(
+            qs.order_by("-created_at", "-id")[:250],
+            key=lambda x: (0 if x.status == LeaveStatus.PENDING else 1),
+        )
+
+        batches_map: dict[tuple, dict] = {}
+        for item in rows_list:
+            created_key = item.created_at.strftime("%Y-%m-%d %H:%M") if item.created_at else item.from_date.isoformat()
+            is_mobile_req = item.status == LeaveStatus.PENDING or (item.created_by_id == item.driver.user_id)
+            freq = "Mobile Request" if is_mobile_req else "Ad-hoc"
+            group_key = (item.status, freq, created_key, item.leave_type, item.from_date.isoformat(), item.to_date.isoformat())
+            if group_key not in batches_map:
+                if item.duration_type != LeaveDurationType.FULL_DAY:
+                    leave_label = "Half Day"
+                elif item.leave_type == "CL":
+                    leave_label = "Casual Leave"
+                elif item.leave_type == "SL":
+                    leave_label = "Sick Leave"
+                else:
+                    leave_label = item.leave_type
+                batches_map[group_key] = {
+                    "batchId": item.id,
+                    "grantedOn": item.created_at.strftime("%d %b %Y %H:%M:%S") if item.created_at else item.from_date.isoformat(),
+                    "period": f"{item.from_date.isoformat()} to {item.to_date.isoformat()}",
+                    "frequency": freq,
+                    "leaveType": leave_label,
+                    "scheme": item.reason or ("Mobile Application" if is_mobile_req else "Admin Grant"),
+                    "leaveStatus": item.status,
+                    "headcount": 0,
+                    "rows": [],
+                }
+            emp_prof = getattr(item.driver, "sensitive_profile", None)
+            joining = emp_prof.doj.strftime("%d %b %Y") if emp_prof and emp_prof.doj else "—"
+            batches_map[group_key]["rows"].append({
+                "id": str(item.id),
+                "employeeNo": f"DRV-{item.driver_id}",
+                "name": item.driver.name,
+                "status": item.status.capitalize(),
+                "joiningDate": joining,
+                "days": float(item.days),
+                "reason": item.reason or "",
+            })
+            batches_map[group_key]["headcount"] = len(batches_map[group_key]["rows"])
+
+        return Response(list(batches_map.values()))
 
     def post(self, request):
         if not has_perm(request.user, "approve_leave"):

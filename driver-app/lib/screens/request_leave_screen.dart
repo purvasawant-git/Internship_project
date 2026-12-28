@@ -1,8 +1,10 @@
+import 'package:dio/dio.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import '../config/app_theme.dart';
+import '../services/api_service.dart';
 import '../widgets/app_brand_header.dart';
 import '../widgets/dashed_border_box.dart';
-import 'leave_records_screen.dart';
 
 class RequestLeaveScreen extends StatefulWidget {
   const RequestLeaveScreen({super.key});
@@ -25,6 +27,7 @@ class _RequestLeaveScreenState extends State<RequestLeaveScreen> {
     'Second Half',
   ];
 
+  final ApiService _api = ApiService();
   String _selectedLeaveType = 'Casual Leave';
   String _selectedDayType = 'Full Day';
   DateTime _startDate = DateTime.now().add(const Duration(days: 1));
@@ -32,6 +35,7 @@ class _RequestLeaveScreenState extends State<RequestLeaveScreen> {
   final _customLeaveController = TextEditingController();
   final _reasonController = TextEditingController();
   String? _attachedFileName;
+  bool _isSubmitting = false;
 
   @override
   void dispose() {
@@ -46,15 +50,10 @@ class _RequestLeaveScreenState extends State<RequestLeaveScreen> {
     return '$dd/$mm/${d.year}';
   }
 
-  String _formatShortRange(DateTime start, DateTime end) {
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    if (start.year == end.year && start.month == end.month && start.day == end.day) {
-      return '${start.day} ${months[start.month - 1]}';
-    }
-    if (start.year == end.year && start.month == end.month) {
-      return '${start.day} – ${end.day} ${months[start.month - 1]}';
-    }
-    return '${start.day} ${months[start.month - 1]} – ${end.day} ${months[end.month - 1]}';
+  String _toIsoDate(DateTime d) {
+    final dd = d.day.toString().padLeft(2, '0');
+    final mm = d.month.toString().padLeft(2, '0');
+    return '${d.year}-$mm-$dd';
   }
 
   double get _computedDays {
@@ -92,13 +91,23 @@ class _RequestLeaveScreenState extends State<RequestLeaveScreen> {
     }
   }
 
-  void _pickMockDocument() {
-    setState(() {
-      _attachedFileName = 'supporting_doc_${_startDate.day}${_startDate.month}.pdf';
-    });
+  Future<void> _pickDocument() async {
+    try {
+      final result = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['jpg', 'jpeg', 'png', 'pdf'],
+      );
+      if (result.isNotEmpty) {
+        setState(() {
+          _attachedFileName = result.first.name;
+        });
+      }
+    } catch (_) {
+      _showMsg('Unable to open file picker.', isError: true);
+    }
   }
 
-  void _submitRequest() {
+  Future<void> _submitRequest() async {
     final leaveLabel = _selectedLeaveType == 'Others'
         ? _customLeaveController.text.trim()
         : _selectedLeaveType;
@@ -112,21 +121,33 @@ class _RequestLeaveScreenState extends State<RequestLeaveScreen> {
       return;
     }
 
-    LeaveMockStore.addRequest(
-      LeaveRecordItem(
-        id: 'lv-${DateTime.now().millisecondsSinceEpoch}',
-        leaveType: leaveLabel,
-        dateRangeLabel: _formatShortRange(_startDate, _endDate),
-        durationLabel: _durationDisplay,
-        dayTypeLabel: _selectedDayType,
-        status: 'Pending',
-        personLabel: 'Approver: R. Sharma (Branch Mgr)',
-        reason: _reasonController.text.trim(),
-      ),
-    );
+    setState(() => _isSubmitting = true);
 
-    _showMsg('Leave request submitted ($leaveLabel · $_durationDisplay).');
-    Navigator.of(context).pop();
+    try {
+      final res = await _api.dio.post(
+        '/v1/driver/leaves',
+        data: {
+          'leave_type': leaveLabel,
+          'from_date': _toIsoDate(_startDate),
+          'to_date': _toIsoDate(_endDate),
+          'duration_type': _selectedDayType,
+          'reason': _reasonController.text.trim(),
+        },
+      );
+
+      if (!mounted) return;
+      if (res.statusCode == 201 || res.statusCode == 200) {
+        _showMsg('Leave request submitted ($leaveLabel · $_durationDisplay).');
+        Navigator.of(context).pop(true);
+        return;
+      }
+    } on DioException catch (e) {
+      if (mounted) _showMsg(ApiService.friendlyError(e), isError: true);
+    } catch (_) {
+      if (mounted) _showMsg('Failed to submit leave request.', isError: true);
+    } finally {
+      if (mounted) setState(() => _isSubmitting = false);
+    }
   }
 
   void _showMsg(String msg, {bool isError = false}) {
@@ -193,7 +214,6 @@ class _RequestLeaveScreenState extends State<RequestLeaveScreen> {
               const AppBrandHeader(),
               const SizedBox(height: 16),
 
-              // Title Row (Plain Back Arrow + Page Title)
               Row(
                 children: [
                   InkWell(
@@ -220,7 +240,6 @@ class _RequestLeaveScreenState extends State<RequestLeaveScreen> {
               ),
               const SizedBox(height: 20),
 
-              // Direct Form Fields (No outer card, underline inputs)
               _fieldLabel('Leave Type', required: true),
               DropdownButtonFormField<String>(
                 initialValue: _selectedLeaveType,
@@ -351,7 +370,7 @@ class _RequestLeaveScreenState extends State<RequestLeaveScreen> {
               ),
 
               const SizedBox(height: 16),
-              _fieldLabel('Reason (Required)'),
+              _fieldLabel('Reason', required: true),
               TextField(
                 controller: _reasonController,
                 decoration: _underlineDecoration(hintText: 'Family function out of town'),
@@ -362,7 +381,7 @@ class _RequestLeaveScreenState extends State<RequestLeaveScreen> {
               DashedUploadBox(
                 label: 'Tap to attach a document file',
                 selectedFileName: _attachedFileName,
-                onTap: _pickMockDocument,
+                onTap: _pickDocument,
                 onClear: () => setState(() => _attachedFileName = null),
               ),
 
@@ -371,7 +390,7 @@ class _RequestLeaveScreenState extends State<RequestLeaveScreen> {
                 width: double.infinity,
                 height: 48,
                 child: ElevatedButton(
-                  onPressed: _submitRequest,
+                  onPressed: _isSubmitting ? null : _submitRequest,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppColors.emeraldGreen,
                     foregroundColor: Colors.white,
@@ -380,14 +399,20 @@ class _RequestLeaveScreenState extends State<RequestLeaveScreen> {
                       borderRadius: BorderRadius.zero,
                     ),
                   ),
-                  child: const Text(
-                    'SUBMIT REQUEST',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.5,
-                    ),
-                  ),
+                  child: _isSubmitting
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        )
+                      : const Text(
+                          'SUBMIT REQUEST',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.5,
+                          ),
+                        ),
                 ),
               ),
             ],

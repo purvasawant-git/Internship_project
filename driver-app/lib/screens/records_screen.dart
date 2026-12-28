@@ -255,9 +255,10 @@ class _RecordsScreenState extends State<RecordsScreen> {
     final inProgressCount = combinedHistory.where((s) => (s['punch_out_at'] ?? s['punch_out_time']) == null).length;
     final completedCount = combinedHistory.where((s) => (s['punch_out_at'] ?? s['punch_out_time']) != null).length;
 
-    final defaultBranch = (auth.profile?['branch'] is String)
-        ? auth.profile!['branch'] as String
-        : 'Assigned Branch';
+    final branchRaw = auth.profile?['branch'];
+    final defaultBranch = (branchRaw is Map)
+        ? (branchRaw['name']?.toString() ?? 'Assigned Branch')
+        : (branchRaw?.toString() ?? 'Assigned Branch');
 
     return Scaffold(
       backgroundColor: AppColors.canvas,

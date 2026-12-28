@@ -10,6 +10,7 @@ class AttendanceProvider with ChangeNotifier {
 
   bool _isLoading = false;
   bool _isPunching = false;
+  String? _punchPhase;
   String? _errorMessage;
 
   Map<String, dynamic>? _todayData;
@@ -19,6 +20,7 @@ class AttendanceProvider with ChangeNotifier {
   bool _canPunchIn = false;
   bool _canCancel = false;
   int _cancelSecondsRemaining = 0;
+  Timer? _cancelTimer;
 
   List<dynamic> _history = [];
   String? _tempCategory;
@@ -31,6 +33,7 @@ class AttendanceProvider with ChangeNotifier {
 
   bool get isLoading => _isLoading;
   bool get isPunching => _isPunching;
+  String? get punchPhase => _punchPhase;
   String? get errorMessage => _errorMessage;
 
   Map<String, dynamic>? get todayData => _todayData;
@@ -61,6 +64,30 @@ class AttendanceProvider with ChangeNotifier {
   void clearTempCategory() {
     _tempCategory = null;
     notifyListeners();
+  }
+
+  void _syncCancelTimer() {
+    _cancelTimer?.cancel();
+    _cancelTimer = null;
+    if (_canCancel && _cancelSecondsRemaining > 0) {
+      _cancelTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+        if (_cancelSecondsRemaining <= 1) {
+          _cancelSecondsRemaining = 0;
+          _canCancel = false;
+          timer.cancel();
+          _cancelTimer = null;
+        } else {
+          _cancelSecondsRemaining--;
+        }
+        notifyListeners();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _cancelTimer?.cancel();
+    super.dispose();
   }
 
   static final Random _rng = Random.secure();
@@ -95,6 +122,7 @@ class AttendanceProvider with ChangeNotifier {
         _canPunchIn = res.data['can_punch_in'] ?? false;
         _canCancel = res.data['can_cancel'] ?? false;
         _cancelSecondsRemaining = res.data['cancel_seconds_remaining'] ?? 0;
+        _syncCancelTimer();
         _reportingFrom = res.data['reporting_from']?.toString();
         _reportingTo = res.data['reporting_to']?.toString();
         if (res.data['duty_hours'] != null) {
@@ -135,12 +163,16 @@ class AttendanceProvider with ChangeNotifier {
   // Punch In with GPS & Ride Category
   Future<bool> punchIn({String? category}) async {
     _isPunching = true;
+    _punchPhase = 'Acquiring GPS...';
     _errorMessage = null;
     notifyListeners();
 
     try {
       // 1. Capture precise GPS with permission check
       final LocationResult loc = await LocationService.getCurrentLocation();
+
+      _punchPhase = 'Saving punch...';
+      notifyListeners();
 
       final categoryToSend = category ?? _tempCategory;
       final payload = <String, dynamic>{
@@ -168,12 +200,14 @@ class AttendanceProvider with ChangeNotifier {
           _canPunchIn = false;
           _canCancel = true;
           _cancelSecondsRemaining = 190;
+          _syncCancelTimer();
           _todayShifts = [shift];
           unawaited(fetchTodayAttendance(silent: true));
         } else {
           await fetchTodayAttendance();
         }
         _isPunching = false;
+        _punchPhase = null;
         notifyListeners();
         return true;
       }
@@ -188,21 +222,27 @@ class AttendanceProvider with ChangeNotifier {
       final msg = e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
       _errorMessage = msg.isNotEmpty ? msg : 'Could not get location or connect to server.';
       debugPrint('[Attendance] Exception on punch-in: $e');
+    } finally {
+      _isPunching = false;
+      _punchPhase = null;
+      notifyListeners();
     }
 
-    _isPunching = false;
-    notifyListeners();
     return false;
   }
 
   // Punch Out with GPS
   Future<bool> punchOut() async {
     _isPunching = true;
+    _punchPhase = 'Acquiring GPS...';
     _errorMessage = null;
     notifyListeners();
 
     try {
       final LocationResult loc = await LocationService.getCurrentLocation();
+
+      _punchPhase = 'Saving punch...';
+      notifyListeners();
 
       final res = await _api.dio.post(
         '/v1/attendance/punch-out',
@@ -225,12 +265,14 @@ class AttendanceProvider with ChangeNotifier {
           _canPunchIn = false;
           _canCancel = false;
           _cancelSecondsRemaining = 0;
+          _syncCancelTimer();
           _todayShifts = [shift];
           unawaited(fetchTodayAttendance(silent: true));
         } else {
           await fetchTodayAttendance();
         }
         _isPunching = false;
+        _punchPhase = null;
         notifyListeners();
         return true;
       }
@@ -245,10 +287,12 @@ class AttendanceProvider with ChangeNotifier {
       final msg = e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
       _errorMessage = msg.isNotEmpty ? msg : 'Could not get location or connect to server.';
       debugPrint('[Attendance] Exception on punch-out: $e');
+    } finally {
+      _isPunching = false;
+      _punchPhase = null;
+      notifyListeners();
     }
 
-    _isPunching = false;
-    notifyListeners();
     return false;
   }
 
@@ -280,10 +324,12 @@ class AttendanceProvider with ChangeNotifier {
       final msg = e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
       _errorMessage = msg.isNotEmpty ? msg : 'Could not connect to server.';
       debugPrint('[Attendance] Exception on cancel-punch: $e');
+    } finally {
+      _isPunching = false;
+      _punchPhase = null;
+      notifyListeners();
     }
 
-    _isPunching = false;
-    notifyListeners();
     return false;
   }
 

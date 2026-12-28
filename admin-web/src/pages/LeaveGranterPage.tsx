@@ -1,7 +1,9 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect, useCallback } from 'react'
+import { apiClient } from '../api/client'
 import { useToast } from '../components/common/Toast'
 import { PageHelpBanner } from '../components/common/PageHelpBanner'
 import { PageTopBar } from '../components/common/PageChrome'
+import { getTodayIst } from '../utils/dateUtils'
 
 export interface LeaveGrantRow {
   id: string
@@ -10,6 +12,7 @@ export interface LeaveGrantRow {
   status: string
   joiningDate: string
   days: number
+  reason?: string
 }
 
 export interface LeaveGrantBatch {
@@ -19,14 +22,16 @@ export interface LeaveGrantBatch {
   frequency: string
   leaveType: string
   scheme: string
+  leaveStatus?: string
   headcount: number
   rows: LeaveGrantRow[]
 }
 
 const INITIAL_BATCHES: LeaveGrantBatch[] = []
 
-const GRANT_TYPE_OPTIONS = ['All', 'Monthly', 'Yearly', 'Ad-hoc']
+const GRANT_TYPE_OPTIONS = ['All', 'Mobile Request', 'Ad-hoc']
 const LEAVE_TYPE_OPTIONS = ['All', 'Casual Leave', 'Sick Leave', 'Half Day']
+const STATUS_FILTER_OPTIONS = ['All', 'Pending', 'Approved', 'Rejected']
 const PERIOD_OPTIONS = [
   'Jan 2024 - Dec 2024',
   'Jan 2025 - Dec 2025',
@@ -34,27 +39,73 @@ const PERIOD_OPTIONS = [
   'Jan 2027 - Dec 2027',
 ]
 
+function extractYearFromPeriod(period: string): number {
+  const match = period.match(/\b(20\d{2})\b/)
+  return match ? parseInt(match[1], 10) : new Date().getFullYear()
+}
+
 export default function LeaveGranterPage() {
   const { showToast } = useToast()
 
   const [batches, setBatches] = useState<LeaveGrantBatch[]>(INITIAL_BATCHES)
   const [selectedGrantType, setSelectedGrantType] = useState<string>('All')
   const [selectedLeaveType, setSelectedLeaveType] = useState<string>('All')
+  const [selectedStatusFilter, setSelectedStatusFilter] = useState<string>('All')
   const [selectedEmployee, setSelectedEmployee] = useState<string>('All')
-  const [selectedPeriod, setSelectedPeriod] = useState<string>('Jan 2025 - Dec 2025')
+  const [selectedPeriod, setSelectedPeriod] = useState<string>(() => {
+    const yr = new Date().getFullYear()
+    return PERIOD_OPTIONS.find((p) => p.includes(String(yr))) || 'Jan 2026 - Dec 2026'
+  })
   const [collapsedBatches, setCollapsedBatches] = useState<Set<number>>(new Set())
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false)
   const [showHelp, setShowHelp] = useState<boolean>(false)
 
   // Modal State
   const [showGrantModal, setShowGrantModal] = useState<boolean>(false)
+  const [drivers, setDrivers] = useState<Array<{ id: number; name: string; mobile: string }>>([])
+  const [selectedDriverIds, setSelectedDriverIds] = useState<number[]>([])
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false)
   const [grantForm, setGrantForm] = useState({
-    leaveType: 'Casual Leave',
-    frequency: 'Monthly',
-    periodMonth: "Jan'26",
-    days: 1,
-    scheme: 'General Scheme',
+    leaveType: 'CL',
+    durationType: 'full_day',
+    fromDate: getTodayIst(),
+    toDate: getTodayIst(),
+    reason: 'Admin granted leave',
   })
+
+  const fetchGrantBatches = useCallback(async () => {
+    setIsRefreshing(true)
+    try {
+      const year = extractYearFromPeriod(selectedPeriod)
+      const params: Record<string, string | number> = { year }
+      if (selectedStatusFilter !== 'All') {
+        params.status = selectedStatusFilter.toLowerCase()
+      }
+      const res = await apiClient.get<LeaveGrantBatch[]>('/v1/admin/leaves/grant', { params })
+      setBatches(Array.isArray(res.data) ? res.data : [])
+    } catch {
+      showToast('Failed to load leave grant records', 'error')
+    } finally {
+      setIsRefreshing(false)
+    }
+  }, [selectedPeriod, selectedStatusFilter, showToast])
+
+  const fetchDrivers = useCallback(async () => {
+    try {
+      const res = await apiClient.get<{ results?: Array<{ id: number; name: string; mobile: string }> } | Array<{ id: number; name: string; mobile: string }>>('/v1/admin/drivers', {
+        params: { is_active: true, page_size: 200 },
+      })
+      const list = Array.isArray(res.data) ? res.data : (res.data?.results ?? [])
+      setDrivers(list)
+    } catch {
+      // Non-fatal
+    }
+  }, [])
+
+  useEffect(() => {
+    fetchGrantBatches()
+    fetchDrivers()
+  }, [fetchGrantBatches, fetchDrivers])
 
   // Filtered Batches
   const filteredBatches = useMemo(() => {
@@ -83,53 +134,79 @@ export default function LeaveGranterPage() {
     })
   }
 
-  const handleDeleteBatch = (batchId: number, e: React.MouseEvent) => {
-    e.stopPropagation()
-    setBatches((prev) => prev.filter((b) => b.batchId !== batchId))
-    showToast(`Batch #${batchId} deleted successfully`, 'success')
-  }
-
-  const handleDeleteRow = (batchId: number, rowId: string) => {
-    setBatches((prev) =>
-      prev.map((b) => {
-        if (b.batchId !== batchId) return b
-        const newRows = b.rows.filter((r) => r.id !== rowId)
-        return { ...b, rows: newRows, headcount: newRows.length }
-      })
-    )
-    showToast('Employee leave grant record removed', 'success')
-  }
-
-  const handleGrantSubmit = (e: React.FormEvent) => {
-    e.preventDefault()
-    const newBatchId = Math.max(...batches.map((b) => b.batchId), 730) + 1
-    const newBatch: LeaveGrantBatch = {
-      batchId: newBatchId,
-      grantedOn: `22 Nov 2026 09:15:00`,
-      period: grantForm.periodMonth,
-      frequency: grantForm.frequency,
-      leaveType: grantForm.leaveType,
-      scheme: grantForm.scheme,
-      headcount: 8,
-      rows: [
-        { id: `nb-${Date.now()}-1`, employeeNo: 'T0031', name: 'Rajeev Dixit', status: 'Confirmed', joiningDate: '18 Apr 2016', days: grantForm.days },
-        { id: `nb-${Date.now()}-2`, employeeNo: 'T0046', name: 'Dinesh Babu', status: 'Confirmed', joiningDate: '10 Feb 2025', days: grantForm.days },
-        { id: `nb-${Date.now()}-3`, employeeNo: 'AR-DRV-1021', name: 'Ramesh Patel', status: 'Confirmed', joiningDate: '12 Jan 2021', days: grantForm.days },
-        { id: `nb-${Date.now()}-4`, employeeNo: 'AR-DRV-1054', name: 'Suresh Sharma', status: 'Confirmed', joiningDate: '05 Mar 2020', days: grantForm.days },
-      ],
+  const handleDecision = async (rowId: string, decision: 'approved' | 'rejected') => {
+    try {
+      await apiClient.patch(`/v1/admin/leaves/calendar/${rowId}`, { status: decision })
+      showToast(
+        decision === 'approved' ? 'Leave granted and synced to Calendar' : 'Leave request rejected',
+        'success'
+      )
+      await fetchGrantBatches()
+    } catch {
+      showToast(`Failed to ${decision === 'approved' ? 'approve' : 'reject'} leave request`, 'error')
     }
+  }
 
-    setBatches((prev) => [newBatch, ...prev])
-    showToast(`Successfully granted ${grantForm.leaveType} (Batch #${newBatchId})`, 'success')
-    setShowGrantModal(false)
+  const handleDeleteBatch = async (batchId: number, e: React.MouseEvent) => {
+    e.stopPropagation()
+    const batch = batches.find((b) => b.batchId === batchId)
+    if (!batch) return
+    try {
+      await Promise.all(batch.rows.map((r) => apiClient.delete(`/v1/admin/leaves/calendar/${r.id}`)))
+      setBatches((prev) => prev.filter((b) => b.batchId !== batchId))
+      showToast(`Batch #${batchId} deleted successfully`, 'success')
+    } catch {
+      showToast('Failed to delete batch', 'error')
+    }
+  }
+
+  const handleDeleteRow = async (batchId: number, rowId: string) => {
+    try {
+      await apiClient.delete(`/v1/admin/leaves/calendar/${rowId}`)
+      setBatches((prev) =>
+        prev
+          .map((b) => {
+            if (b.batchId !== batchId) return b
+            const newRows = b.rows.filter((r) => r.id !== rowId)
+            return { ...b, rows: newRows, headcount: newRows.length }
+          })
+          .filter((b) => b.rows.length > 0)
+      )
+      showToast('Employee leave grant record removed', 'success')
+    } catch {
+      showToast('Failed to remove leave record', 'error')
+    }
+  }
+
+  const handleGrantSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (selectedDriverIds.length === 0) {
+      showToast('Please select at least one chauffeur', 'error')
+      return
+    }
+    setIsSubmitting(true)
+    try {
+      const res = await apiClient.post<{ granted_records: number }>('/v1/admin/leaves/grant', {
+        driver_ids: selectedDriverIds,
+        from_date: grantForm.fromDate,
+        to_date: grantForm.durationType === 'full_day' ? grantForm.toDate : grantForm.fromDate,
+        leave_type: grantForm.leaveType,
+        duration_type: grantForm.durationType,
+        reason: grantForm.reason.trim() || 'Admin granted leave',
+      })
+      showToast(`Successfully granted ${res.data.granted_records} leave record(s)`, 'success')
+      setShowGrantModal(false)
+      setSelectedDriverIds([])
+      await fetchGrantBatches()
+    } catch {
+      showToast('Failed to grant leaves', 'error')
+    } finally {
+      setIsSubmitting(false)
+    }
   }
 
   const handleRefresh = () => {
-    setIsRefreshing(true)
-    setTimeout(() => {
-      setIsRefreshing(false)
-      showToast('Leave granter records synchronized', 'info')
-    }, 400)
+    fetchGrantBatches()
   }
 
   const handleExport = () => {
@@ -219,6 +296,21 @@ export default function LeaveGranterPage() {
               {LEAVE_TYPE_OPTIONS.map((l) => (
                 <option key={l} value={l}>
                   Leave Type: {l}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Status Filter */}
+          <div className="relative">
+            <select
+              value={selectedStatusFilter}
+              onChange={(e) => setSelectedStatusFilter(e.target.value)}
+              className="h-9 pl-3 pr-7 text-[13px] rounded-[6px] border border-slate-300 bg-white text-slate-800 hover:border-slate-400 focus:outline-none focus:border-rose-500 cursor-pointer"
+            >
+              {STATUS_FILTER_OPTIONS.map((s) => (
+                <option key={s} value={s}>
+                  Status: {s}
                 </option>
               ))}
             </select>
@@ -349,8 +441,18 @@ export default function LeaveGranterPage() {
                           <div className="col-span-4 font-semibold text-slate-900 pl-4">
                             {row.name}
                           </div>
-                          <div className="col-span-2 text-slate-600 pl-4">
-                            {row.status}
+                          <div className="col-span-2 pl-4">
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                                row.status === 'Pending'
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : row.status === 'Rejected'
+                                  ? 'bg-rose-100 text-rose-700'
+                                  : 'bg-emerald-100 text-emerald-700'
+                              }`}
+                            >
+                              {row.status}
+                            </span>
                           </div>
                           <div className="col-span-1 text-slate-600 pl-4">
                             {row.joiningDate}
@@ -358,7 +460,27 @@ export default function LeaveGranterPage() {
                           <div className="col-span-1 text-center font-bold text-slate-900 font-mono">
                             {row.days}
                           </div>
-                          <div className="col-span-1 text-center">
+                          <div className="col-span-1 flex items-center justify-center gap-1">
+                            {row.status === 'Pending' && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDecision(row.id, 'approved')}
+                                  title="Grant / Approve leave"
+                                  className="text-emerald-600 hover:text-emerald-800 transition-colors cursor-pointer p-0.5"
+                                >
+                                  <span className="material-symbols-outlined text-[17px]">check_circle</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDecision(row.id, 'rejected')}
+                                  title="Reject leave"
+                                  className="text-amber-600 hover:text-rose-600 transition-colors cursor-pointer p-0.5"
+                                >
+                                  <span className="material-symbols-outlined text-[17px]">cancel</span>
+                                </button>
+                              </>
+                            )}
                             <button
                               type="button"
                               onClick={() => handleDeleteRow(batch.batchId, row.id)}
@@ -414,68 +536,108 @@ export default function LeaveGranterPage() {
             </div>
 
             <form onSubmit={handleGrantSubmit} className="flex flex-col gap-3 text-xs">
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Leave Type</label>
-                <select
-                  value={grantForm.leaveType}
-                  onChange={(e) => setGrantForm({ ...grantForm, leaveType: e.target.value })}
-                  className="w-full h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-slate-800"
-                >
-                  <option value="Casual Leave">Casual Leave (CL)</option>
-                  <option value="Sick Leave">Sick Leave (SL)</option>
-                  <option value="Half Day">Half Day (0.5d)</option>
-                </select>
-              </div>
-
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Frequency</label>
+                  <label className="block font-semibold text-slate-700 mb-1">Leave Type</label>
                   <select
-                    value={grantForm.frequency}
-                    onChange={(e) => setGrantForm({ ...grantForm, frequency: e.target.value })}
+                    value={grantForm.leaveType}
+                    onChange={(e) => setGrantForm({ ...grantForm, leaveType: e.target.value })}
                     className="w-full h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-slate-800"
                   >
-                    <option value="Monthly">Monthly</option>
-                    <option value="Quarterly">Quarterly</option>
-                    <option value="Yearly">Yearly</option>
-                    <option value="Ad-hoc">Ad-hoc</option>
+                    <option value="CL">Casual Leave (CL)</option>
+                    <option value="SL">Sick Leave (SL)</option>
+                    <option value="HALF_DAY">Half Day (0.5d)</option>
                   </select>
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Grant Period</label>
-                  <input
-                    type="text"
-                    value={grantForm.periodMonth}
-                    onChange={(e) => setGrantForm({ ...grantForm, periodMonth: e.target.value })}
-                    placeholder="e.g. Jan'26"
+                  <label className="block font-semibold text-slate-700 mb-1">Duration Type</label>
+                  <select
+                    value={grantForm.durationType}
+                    onChange={(e) => setGrantForm({ ...grantForm, durationType: e.target.value })}
                     className="w-full h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-slate-800"
-                  />
+                  >
+                    <option value="full_day">Full Day</option>
+                    <option value="first_half">First Half</option>
+                    <option value="second_half">Second Half</option>
+                  </select>
                 </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Days to Grant</label>
+                  <label className="block font-semibold text-slate-700 mb-1">From Date</label>
                   <input
-                    type="number"
-                    min="0.5"
-                    step="0.5"
-                    value={grantForm.days}
-                    onChange={(e) => setGrantForm({ ...grantForm, days: parseFloat(e.target.value) || 1 })}
+                    type="date"
+                    value={grantForm.fromDate}
+                    onChange={(e) => setGrantForm({ ...grantForm, fromDate: e.target.value })}
                     className="w-full h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-slate-800"
                   />
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Scheme</label>
+                  <label className="block font-semibold text-slate-700 mb-1">To Date</label>
                   <input
-                    type="text"
-                    value={grantForm.scheme}
-                    onChange={(e) => setGrantForm({ ...grantForm, scheme: e.target.value })}
-                    className="w-full h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-slate-800"
+                    type="date"
+                    disabled={grantForm.durationType !== 'full_day'}
+                    value={grantForm.durationType === 'full_day' ? grantForm.toDate : grantForm.fromDate}
+                    onChange={(e) => setGrantForm({ ...grantForm, toDate: e.target.value })}
+                    className="w-full h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-slate-800 disabled:bg-slate-100"
                   />
                 </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="font-semibold text-slate-700">Chauffeurs ({selectedDriverIds.length} selected)</label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSelectedDriverIds(
+                        selectedDriverIds.length === drivers.length ? [] : drivers.map((d) => d.id)
+                      )
+                    }
+                    className="text-[11px] font-semibold text-blue-600 hover:underline cursor-pointer"
+                  >
+                    {selectedDriverIds.length === drivers.length ? 'Clear All' : 'Select All'}
+                  </button>
+                </div>
+                <div className="max-h-36 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100 p-1">
+                  {drivers.map((drv) => {
+                    const checked = selectedDriverIds.includes(drv.id)
+                    return (
+                      <label
+                        key={drv.id}
+                        className="flex items-center gap-2 px-2 py-1.5 hover:bg-slate-50 cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setSelectedDriverIds((prev) =>
+                              checked ? prev.filter((id) => id !== drv.id) : [...prev, drv.id]
+                            )
+                          }
+                        />
+                        <span className="font-medium text-slate-800">{drv.name}</span>
+                        <span className="text-slate-400 font-mono text-[11px] ml-auto">{drv.mobile}</span>
+                      </label>
+                    )
+                  })}
+                  {drivers.length === 0 && (
+                    <div className="py-3 text-center text-slate-400">No active chauffeurs loaded</div>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Reason</label>
+                <input
+                  type="text"
+                  value={grantForm.reason}
+                  onChange={(e) => setGrantForm({ ...grantForm, reason: e.target.value })}
+                  className="w-full h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-slate-800"
+                />
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
@@ -488,9 +650,10 @@ export default function LeaveGranterPage() {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-1.5 font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer shadow-xs"
+                  disabled={isSubmitting}
+                  className="px-4 py-1.5 font-bold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 rounded-lg cursor-pointer shadow-xs"
                 >
-                  Execute Grant
+                  {isSubmitting ? 'Granting...' : 'Execute Grant'}
                 </button>
               </div>
             </form>

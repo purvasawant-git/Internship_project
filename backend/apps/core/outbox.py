@@ -1,5 +1,8 @@
+import logging
 from django.db import transaction
 from apps.core.models import OutboxEvent
+
+logger = logging.getLogger(__name__)
 
 
 def emit_outbox_event(aggregate_type: str, aggregate_id: int, event_type: str, payload: dict) -> OutboxEvent:
@@ -16,7 +19,11 @@ def emit_outbox_event(aggregate_type: str, aggregate_id: int, event_type: str, p
 
     def _enqueue():
         from apps.core.tasks import process_outbox_event_task
-        process_outbox_event_task.delay(event.id)
+
+        try:
+            process_outbox_event_task.delay(event.id)
+        except Exception as exc:
+            logger.warning("Outbox Celery dispatch failed for event %s (%s); row kept PENDING.", event.id, exc)
 
     transaction.on_commit(_enqueue)
     return event

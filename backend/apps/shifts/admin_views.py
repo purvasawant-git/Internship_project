@@ -75,20 +75,39 @@ class AdminShiftsListCreateView(APIView):
 
         pin = datetime.fromisoformat(str(request.data["punch_in_at"]).replace("Z", "+00:00"))
         pout = datetime.fromisoformat(str(request.data["punch_out_at"]).replace("Z", "+00:00")) if request.data.get("punch_out_at") else None
-        shift_no = int(request.data.get("shift_no", 1))
-        if ShiftPunch.objects.filter(driver=driver, business_date=business_date, shift_no=shift_no).exists():
-            return Response({"detail": "Shift already exists for this date and shift_no."}, status=status.HTTP_409_CONFLICT)
+        shift_no = 1
+        if ShiftPunch.objects.filter(driver=driver, business_date=business_date, shift_no=shift_no).exclude(status=ShiftStatus.CANCELLED).exists():
+            return Response({"detail": "Shift already exists for this date."}, status=status.HTTP_409_CONFLICT)
 
         with transaction.atomic():
-            shift = ShiftPunch.objects.create(
+            existing_cancelled = (
+                ShiftPunch.objects.select_for_update()
+                .filter(driver=driver, business_date=business_date, shift_no=shift_no, status=ShiftStatus.CANCELLED)
+                .first()
+            )
+            next_version = (existing_cancelled.version + 1) if existing_cancelled else 1
+            shift, _ = ShiftPunch.objects.update_or_create(
                 driver=driver,
-                branch_id=driver.branch_id,
                 business_date=business_date,
                 shift_no=shift_no,
-                punch_in_at=pin,
-                punch_out_at=pout,
-                status=ShiftStatus.ADJUSTED if pout else ShiftStatus.OPEN,
-                category=request.data.get("category") or (driver.ride_category.name if driver.ride_category_id else None),
+                defaults={
+                    "branch_id": driver.branch_id,
+                    "punch_in_at": pin,
+                    "punch_out_at": pout,
+                    "in_lat": None,
+                    "in_lng": None,
+                    "in_accuracy_m": None,
+                    "in_is_mocked": False,
+                    "in_flagged": False,
+                    "out_lat": None,
+                    "out_lng": None,
+                    "out_accuracy_m": None,
+                    "out_is_mocked": False,
+                    "out_flagged": False,
+                    "status": ShiftStatus.ADJUSTED if pout else ShiftStatus.OPEN,
+                    "category": request.data.get("category") or (driver.ride_category.name if driver.ride_category_id else None),
+                    "version": next_version,
+                },
             )
             emit_outbox_event(
                 "SHIFT",
@@ -158,5 +177,11 @@ class AdminShiftDetailView(APIView):
         shift.status = ShiftStatus.CANCELLED
         shift.version += 1
         shift.save(update_fields=["status", "version"])
+        emit_outbox_event(
+            "SHIFT",
+            shift.id,
+            "PUNCH_CANCELLED",
+            {"driver_id": shift.driver_id, "business_date": shift.business_date.isoformat(), "action": "admin_cancel", "admin_id": request.user.id},
+        )
         evaluate_driver_day_attendance(shift.driver, shift.business_date, punch_changed=True)
         return Response({"detail": "Shift cancelled."})
