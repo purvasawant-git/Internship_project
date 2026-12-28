@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:dio/dio.dart';
 import '../services/api_service.dart';
+import '../services/live_ping_service.dart';
 
 class AuthProvider with ChangeNotifier {
   final ApiService _api = ApiService();
@@ -19,6 +20,7 @@ class AuthProvider with ChangeNotifier {
   String _mobile = '';
   Map<String, dynamic>? _profile;
   Timer? _heartbeatTimer;
+  bool _isForeground = true;
 
   // Polling intervals with baked-in defaults (30s heartbeat, 60s sync)
   int _heartbeatSeconds = 30;
@@ -34,7 +36,8 @@ class AuthProvider with ChangeNotifier {
   String get loginId => _loginId.isNotEmpty ? _loginId : (_profile?['login_id'] ?? '');
   String get mobile => _mobile.isNotEmpty ? _mobile : ((_profile?['mobile'] ?? _profile?['mobile_number'] ?? _loginId) ?? '');
   Map<String, dynamic>? get profile => _profile;
-  String? get defaultCategory => _profile?['default_category'] as String?;
+  String? get defaultCategory =>
+      (_profile?['default_category'] ?? _profile?['ride_category']) as String?;
   int get heartbeatSeconds => _heartbeatSeconds;
   int get syncSeconds => _syncSeconds;
 
@@ -127,8 +130,19 @@ class AuthProvider with ChangeNotifier {
     }
   }
 
+  void setAppForeground(bool isForeground) {
+    if (_isForeground == isForeground) return;
+    _isForeground = isForeground;
+    if (!isForeground) {
+      _stopHeartbeat();
+    } else if (_isLoggedIn) {
+      _startHeartbeat();
+    }
+  }
+
   void _startHeartbeat() {
     _stopHeartbeat();
+    if (!_isForeground) return;
     // Live heartbeat configured from server (default 30s) to detect admin password reset or deactivation
     _heartbeatTimer = Timer.periodic(Duration(seconds: _heartbeatSeconds), (_) async {
       if (!_isLoggedIn) {
@@ -155,8 +169,15 @@ class AuthProvider with ChangeNotifier {
     _heartbeatTimer = null;
   }
 
+  @override
+  void dispose() {
+    _stopHeartbeat();
+    super.dispose();
+  }
+
   void handleUnauthorized() {
     _stopHeartbeat();
+    LivePingService().stop();
     if (_isLoggedIn) {
       _token = null;
       _isLoggedIn = false;
@@ -218,10 +239,18 @@ class AuthProvider with ChangeNotifier {
           _isLoggedIn = false;
         }
       }
-    } on DioException catch (_) {
-      // Token read succeeded but server unreachable → don't auto-logout
-      // Just fall through to login screen
-      _isLoggedIn = false;
+    } on DioException catch (e) {
+      final status = e.response?.statusCode;
+      if (status == 401 || status == 403) {
+        await _api.clearToken();
+        _isLoggedIn = false;
+      } else if (_token != null && _token!.isNotEmpty) {
+        // Server unreachable on launch — keep local session instead of logging driver out
+        _isLoggedIn = true;
+        _isProfileSetupCompleted = await _isSetupDoneLocally();
+      } else {
+        _isLoggedIn = false;
+      }
     } catch (_) {
       _isLoggedIn = false;
     } finally {
@@ -393,7 +422,7 @@ class AuthProvider with ChangeNotifier {
   }
 
   // Complete one-time profile setup and persist record locally & sync state
-  Future<void> completeProfileSetup({
+  Future<bool> completeProfileSetup({
     required String fullName,
     required String mobile,
     required String dob,
@@ -402,10 +431,9 @@ class AuthProvider with ChangeNotifier {
     required String defaultCategory,
     bool notify = false,
   }) async {
-    // 1. Mark as completed in secure storage so it never asks again
-    await _markSetupDoneLocally();
+    _errorMessage = null;
 
-    // 2. Sync to backend database (convert DD/MM/YYYY -> YYYY-MM-DD for ISO date fields)
+    // 1. Sync to backend database first (convert DD/MM/YYYY -> YYYY-MM-DD for ISO date fields)
     final isoDob = _toIsoDate(dob);
     final isoExpiry = _toIsoDate(dlExpiry);
     try {
@@ -420,9 +448,18 @@ class AuthProvider with ChangeNotifier {
           'default_category': defaultCategory.trim(),
         },
       );
+    } on DioException catch (e) {
+      _errorMessage = ApiService.friendlyError(e);
+      if (notify) notifyListeners();
+      return false;
     } catch (_) {
-      // Backend sync error is non-fatal
+      _errorMessage = 'Failed to save profile setup. Please try again.';
+      if (notify) notifyListeners();
+      return false;
     }
+
+    // 2. Mark as completed in secure storage only after backend sync succeeds
+    await _markSetupDoneLocally();
 
     // 3. Update local state
     if (fullName.isNotEmpty) _driverName = fullName;
@@ -439,6 +476,7 @@ class AuthProvider with ChangeNotifier {
     if (notify) {
       notifyListeners();
     }
+    return true;
   }
 
   // Update default category from Profile or prompt
@@ -488,6 +526,7 @@ class AuthProvider with ChangeNotifier {
   // Logout — AuthWrapper in main.dart watches isLoggedIn and handles navigation
   Future<void> logout() async {
     _stopHeartbeat();
+    LivePingService().stop();
     // Step 1: Tell the server to blacklist the refresh token
     try {
       final refreshToken = await _api.getRefreshToken();

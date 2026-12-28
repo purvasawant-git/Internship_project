@@ -2,18 +2,20 @@ from datetime import datetime, timezone as dt_timezone
 from django.conf import settings
 from django.core.cache import cache
 from django.db import transaction
+from django.db.models import Q
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.accounts.authentication import DriverJWTAuthentication
-from apps.chauffeur_management.attendance.rulebook import evaluate_driver_day_attendance, ist_today, resolve_driver_config
+from apps.chauffeur_management.attendance.rulebook import ist_today, resolve_driver_config
 from apps.categories.models import RideCategory
 from apps.core.outbox import emit_outbox_event
 from apps.core.scoping import parse_iso_date
 from apps.drivers.models import Driver
 from apps.shifts.models import ShiftPunch, ShiftStatus
 from apps.shifts.services import auto_close_shift_if_stale
+from apps.shifts.tasks import enqueue_evaluate_attendance
 
 CANCEL_WINDOW_SECS = 190
 MIN_PUNCH_OUT_FREEZE_SECS = 180
@@ -59,7 +61,7 @@ class DriverTodayAttendanceView(APIView):
     authentication_classes = [DriverJWTAuthentication]
 
     def get(self, request):
-        driver = Driver.objects.select_related("branch", "ride_category").get(user=request.user)
+        driver = request.user.driver_profile
         now_utc = datetime.now(dt_timezone.utc)
         auto_closed = _auto_close_stale_for_driver(driver, now_utc)
         today = ist_today()
@@ -117,44 +119,69 @@ class DriverPunchInView(APIView):
                     return Response({"detail": "Already punched in.", "shift": serialize_shift(existing)})
 
         with transaction.atomic():
-            driver = Driver.objects.select_for_update().select_related("branch", "ride_category").get(user=request.user)
-            _auto_close_stale_for_driver(driver, now_utc)
+            driver = Driver.objects.select_for_update(of=("self",)).select_related("branch", "ride_category").get(user=request.user)
+            relevant_shifts = list(
+                ShiftPunch.objects.filter(
+                    Q(driver=driver, status=ShiftStatus.OPEN) | Q(driver=driver, business_date=today)
+                )
+                .exclude(status=ShiftStatus.CANCELLED)
+                .order_by("-punch_in_at")
+            )
+            for s in relevant_shifts:
+                if s.status == ShiftStatus.OPEN:
+                    s.driver = driver
+                    auto_close_shift_if_stale(s, now_utc=now_utc)
 
-            if ShiftPunch.objects.filter(driver=driver, status=ShiftStatus.OPEN).exists():
+            if any(s.status == ShiftStatus.OPEN for s in relevant_shifts):
                 return Response({"detail": "You already have an open shift."}, status=status.HTTP_409_CONFLICT)
 
-            existing_today = ShiftPunch.objects.filter(driver=driver, business_date=today).exclude(status=ShiftStatus.CANCELLED).count()
-            if existing_today >= 1:
+            if any(s.business_date == today for s in relevant_shifts):
                 return Response({"detail": "Maximum 1 shift per day already completed."}, status=status.HTTP_409_CONFLICT)
 
             chosen_cat = driver.ride_category.name if driver.ride_category_id else None
-            if cat_name:
+            if cat_name and (not chosen_cat or cat_name.lower() != chosen_cat.lower()):
                 cat_qs = RideCategory.objects.filter(name__iexact=cat_name, is_active=True)
                 if driver.branch_id:
                     cat_qs = cat_qs.filter(branch_id=driver.branch_id)
-                if cat_qs.exists():
-                    chosen_cat = cat_qs.first().name
+                matched_cat = cat_qs.first()
+                if matched_cat:
+                    chosen_cat = matched_cat.name
 
             in_flagged = bool(is_mocked or (acc is not None and float(acc) > settings.GPS_ACCURACY_LIMIT_M))
-            shift = ShiftPunch.objects.create(
+            existing_cancelled = (
+                ShiftPunch.objects.select_for_update()
+                .filter(driver=driver, business_date=today, shift_no=1, status=ShiftStatus.CANCELLED)
+                .first()
+            )
+            next_version = (existing_cancelled.version + 1) if existing_cancelled else 1
+            shift, _ = ShiftPunch.objects.update_or_create(
                 driver=driver,
-                branch_id=driver.branch_id,
                 business_date=today,
                 shift_no=1,
-                punch_in_at=now_utc,
-                in_lat=lat,
-                in_lng=lng,
-                in_accuracy_m=acc,
-                in_is_mocked=is_mocked,
-                in_flagged=in_flagged,
-                status=ShiftStatus.OPEN,
-                category=chosen_cat,
+                defaults={
+                    "branch_id": driver.branch_id,
+                    "punch_in_at": now_utc,
+                    "punch_out_at": None,
+                    "in_lat": lat,
+                    "in_lng": lng,
+                    "in_accuracy_m": acc,
+                    "in_is_mocked": is_mocked,
+                    "in_flagged": in_flagged,
+                    "out_lat": None,
+                    "out_lng": None,
+                    "out_accuracy_m": None,
+                    "out_is_mocked": False,
+                    "out_flagged": False,
+                    "status": ShiftStatus.OPEN,
+                    "category": chosen_cat,
+                    "version": next_version,
+                },
             )
             emit_outbox_event("SHIFT", shift.id, "PUNCH_IN", {"driver_id": driver.id, "branch_id": driver.branch_id})
             if req_id:
                 cache.set(f"idem:{req_id}", shift.id, timeout=86400)
+            transaction.on_commit(lambda d=driver, dt=today: enqueue_evaluate_attendance(d, dt))
 
-        evaluate_driver_day_attendance(driver, today, punch_changed=True)
         return Response({"detail": "Punched in successfully.", "shift": serialize_shift(shift)})
 
 
@@ -177,7 +204,7 @@ class DriverPunchOutView(APIView):
                     return Response({"detail": "Already punched out.", "shift": serialize_shift(existing)})
 
         with transaction.atomic():
-            driver = Driver.objects.select_for_update().select_related("branch", "ride_category").get(user=request.user)
+            driver = Driver.objects.select_for_update(of=("self",)).select_related("branch", "ride_category").get(user=request.user)
             shift = ShiftPunch.objects.select_for_update().filter(driver=driver, status=ShiftStatus.OPEN).order_by("-punch_in_at").first()
             if not shift:
                 return Response({"detail": "No open shift to punch out from."}, status=status.HTTP_404_NOT_FOUND)
@@ -204,8 +231,9 @@ class DriverPunchOutView(APIView):
             )
             if req_id:
                 cache.set(f"idem:{req_id}", shift.id, timeout=86400)
+            bdate = shift.business_date
+            transaction.on_commit(lambda d=driver, dt=bdate: enqueue_evaluate_attendance(d, dt))
 
-        evaluate_driver_day_attendance(driver, shift.business_date, punch_changed=True)
         return Response({"detail": "Punched out successfully.", "shift": serialize_shift(shift)})
 
 
@@ -225,7 +253,18 @@ class DriverCancelPunchView(APIView):
             shift.status = ShiftStatus.CANCELLED
             shift.version += 1
             shift.save(update_fields=["status", "version"])
-        evaluate_driver_day_attendance(driver, shift.business_date, punch_changed=True)
+            emit_outbox_event(
+                "SHIFT",
+                shift.id,
+                "PUNCH_CANCELLED",
+                {
+                    "driver_id": driver.id,
+                    "business_date": shift.business_date.isoformat(),
+                    "reason": (request.data.get("reason") or "Cancelled by driver").strip()[:255],
+                },
+            )
+            bdate = shift.business_date
+            transaction.on_commit(lambda d=driver, dt=bdate: enqueue_evaluate_attendance(d, dt))
         return Response({"detail": "Punch cancelled."})
 
 

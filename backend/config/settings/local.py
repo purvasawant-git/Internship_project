@@ -5,6 +5,8 @@ from .base import *  # noqa: F401, F403
 
 DEBUG = True
 ENABLE_DJANGO_ADMIN = True
+CELERY_TASK_ALWAYS_EAGER = True
+CELERY_TASK_EAGER_PROPAGATES = True
 
 # In local dev, fall back to LocMemCache if Redis isn't running so login doesn't stall 2s per cache call.
 if CACHES["default"]["BACKEND"] == "django_redis.cache.RedisCache":

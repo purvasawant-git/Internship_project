@@ -1,5 +1,7 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import '../config/app_theme.dart';
+import '../services/api_service.dart';
 import '../widgets/app_brand_header.dart';
 
 class LeaveRecordItem {
@@ -8,7 +10,7 @@ class LeaveRecordItem {
   final String dateRangeLabel;
   final String durationLabel;
   final String dayTypeLabel;
-  final String status; // Pending | Approved | Rejected
+  final String status; // Pending | Approved | Rejected | Availed
   final String personLabel;
   final String? reason;
 
@@ -22,43 +24,72 @@ class LeaveRecordItem {
     required this.personLabel,
     this.reason,
   });
-}
 
-class LeaveMockStore {
-  static final ValueNotifier<List<LeaveRecordItem>> records =
-      ValueNotifier<List<LeaveRecordItem>>([
-    const LeaveRecordItem(
-      id: 'lv-1',
-      leaveType: 'Casual Leave',
-      dateRangeLabel: '14 – 15 Dec',
-      durationLabel: '2 days',
-      dayTypeLabel: 'Full day',
-      status: 'Pending',
-      personLabel: 'Approver: R. Sharma (Branch Mgr)',
-    ),
-    const LeaveRecordItem(
-      id: 'lv-2',
-      leaveType: 'Sick Leave',
-      dateRangeLabel: '2 Dec',
-      durationLabel: '0.5 day',
-      dayTypeLabel: 'Half day',
-      status: 'Approved',
-      personLabel: 'Approved by: R. Sharma',
-    ),
-    const LeaveRecordItem(
-      id: 'lv-3',
-      leaveType: 'Earned Leave',
-      dateRangeLabel: '20 – 24 Nov',
-      durationLabel: '5 days',
-      dayTypeLabel: 'Full day',
-      status: 'Rejected',
-      personLabel: 'Rejected by: A. Nair',
-      reason: 'Peak season, no cover available.',
-    ),
-  ]);
+  factory LeaveRecordItem.fromJson(Map<String, dynamic> json) {
+    final rawType = (json['leave_type'] ?? 'CL').toString();
+    final typeLabel = switch (rawType.toUpperCase()) {
+      'CL' => 'Casual Leave',
+      'SL' => 'Sick Leave',
+      'EL' => 'Earned Leave',
+      _ => rawType,
+    };
 
-  static void addRequest(LeaveRecordItem item) {
-    records.value = [item, ...records.value];
+    final rawStatus = (json['status'] ?? 'pending').toString().toLowerCase();
+    final statusLabel = switch (rawStatus) {
+      'approved' => 'Approved',
+      'rejected' => 'Rejected',
+      'availed' => 'Availed',
+      _ => 'Pending',
+    };
+
+    final rawDur = (json['duration_type'] ?? 'full_day').toString().toLowerCase();
+    final dayTypeLabel = switch (rawDur) {
+      'first_half' => 'First Half',
+      'second_half' => 'Second Half',
+      _ => 'Full day',
+    };
+
+    final daysNum = double.tryParse(json['days']?.toString() ?? '1') ?? 1.0;
+    final durationLabel = daysNum == 0.5
+        ? '0.5 day'
+        : (daysNum == 1.0 ? '1 day' : '${daysNum.toInt()} days');
+
+    final fromStr = (json['from_date'] ?? '').toString();
+    final toStr = (json['to_date'] ?? fromStr).toString();
+    final dateRangeLabel = _formatDateRange(fromStr, toStr);
+
+    final approver = (json['approved_by_name'] ?? '').toString().trim();
+    final personLabel = statusLabel == 'Pending'
+        ? 'Awaiting Branch Approval'
+        : (approver.isNotEmpty ? '$statusLabel by: $approver' : '$statusLabel by Admin');
+
+    return LeaveRecordItem(
+      id: (json['id'] ?? '').toString(),
+      leaveType: typeLabel,
+      dateRangeLabel: dateRangeLabel,
+      durationLabel: durationLabel,
+      dayTypeLabel: dayTypeLabel,
+      status: statusLabel,
+      personLabel: personLabel,
+      reason: json['reason']?.toString(),
+    );
+  }
+
+  static String _formatDateRange(String fromIso, String toIso) {
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    try {
+      final start = DateTime.parse(fromIso);
+      final end = DateTime.parse(toIso);
+      if (start.year == end.year && start.month == end.month && start.day == end.day) {
+        return '${start.day} ${months[start.month - 1]}';
+      }
+      if (start.year == end.year && start.month == end.month) {
+        return '${start.day} – ${end.day} ${months[start.month - 1]}';
+      }
+      return '${start.day} ${months[start.month - 1]} – ${end.day} ${months[end.month - 1]}';
+    } catch (_) {
+      return fromIso;
+    }
   }
 }
 
@@ -70,119 +101,179 @@ class LeaveRecordsScreen extends StatefulWidget {
 }
 
 class _LeaveRecordsScreenState extends State<LeaveRecordsScreen> {
+  final ApiService _api = ApiService();
   String _selectedFilter = 'All';
+  bool _isLoading = true;
+  String? _error;
+  List<LeaveRecordItem> _records = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchLeaves();
+  }
+
+  Future<void> _fetchLeaves() async {
+    setState(() {
+      _isLoading = true;
+      _error = null;
+    });
+    try {
+      final res = await _api.dio.get('/v1/driver/leaves');
+      if (res.statusCode == 200 && res.data is List) {
+        final items = (res.data as List)
+            .whereType<Map<String, dynamic>>()
+            .map(LeaveRecordItem.fromJson)
+            .toList();
+        if (mounted) {
+          setState(() {
+            _records = items;
+            _isLoading = false;
+          });
+        }
+        return;
+      }
+    } on DioException catch (e) {
+      _error = ApiService.friendlyError(e);
+    } catch (_) {
+      _error = 'Failed to load leave records.';
+    }
+    if (mounted) {
+      setState(() => _isLoading = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
+    final pendingCount = _records.where((r) => r.status == 'Pending').length;
+    final approvedCount = _records.where((r) => r.status == 'Approved' || r.status == 'Availed').length;
+    final rejectedCount = _records.where((r) => r.status == 'Rejected').length;
+
+    final filtered = _selectedFilter == 'All'
+        ? _records
+        : _records.where((r) {
+            if (_selectedFilter == 'Approved') {
+              return r.status == 'Approved' || r.status == 'Availed';
+            }
+            return r.status == _selectedFilter;
+          }).toList();
+
     return Scaffold(
       backgroundColor: AppColors.canvas,
       body: SafeArea(
-        child: ValueListenableBuilder<List<LeaveRecordItem>>(
-          valueListenable: LeaveMockStore.records,
-          builder: (context, allRecords, _) {
-            final pendingCount = allRecords.where((r) => r.status == 'Pending').length;
-            final approvedCount = allRecords.where((r) => r.status == 'Approved').length;
-            final rejectedCount = allRecords.where((r) => r.status == 'Rejected').length;
+        child: RefreshIndicator(
+          color: AppColors.primaryNavy,
+          onRefresh: _fetchLeaves,
+          child: CustomScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            slivers: [
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                sliver: SliverList(
+                  delegate: SliverChildListDelegate([
+                    const AppBrandHeader(),
+                    const SizedBox(height: 16),
 
-            final filtered = _selectedFilter == 'All'
-                ? allRecords
-                : allRecords.where((r) => r.status == _selectedFilter).toList();
-
-            return CustomScrollView(
-              slivers: [
-                SliverPadding(
-                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-                  sliver: SliverList(
-                    delegate: SliverChildListDelegate([
-                      const AppBrandHeader(),
-                      const SizedBox(height: 16),
-
-                      // Title Row (Plain Back Arrow + Title, NO "MY LEAVES" badge)
-                      Row(
-                        children: [
-                          InkWell(
-                            onTap: () => Navigator.of(context).pop(),
-                            child: const Padding(
-                              padding: EdgeInsets.only(right: 10, top: 4, bottom: 4),
-                              child: Icon(
-                                Icons.arrow_back_ios_new_rounded,
-                                size: 18,
-                                color: AppColors.primaryNavy,
-                              ),
-                            ),
-                          ),
-                          const Text(
-                            'Leave Records',
-                            style: TextStyle(
-                              fontSize: 22,
-                              fontWeight: FontWeight.w800,
+                    Row(
+                      children: [
+                        InkWell(
+                          onTap: () => Navigator.of(context).pop(),
+                          child: const Padding(
+                            padding: EdgeInsets.only(right: 10, top: 4, bottom: 4),
+                            child: Icon(
+                              Icons.arrow_back_ios_new_rounded,
+                              size: 18,
                               color: AppColors.primaryNavy,
-                              letterSpacing: -0.5,
                             ),
                           ),
+                        ),
+                        const Text(
+                          'Leave Records',
+                          style: TextStyle(
+                            fontSize: 22,
+                            fontWeight: FontWeight.w800,
+                            color: AppColors.primaryNavy,
+                            letterSpacing: -0.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          _buildFilterTab('All', 'All Entries (${_records.length})'),
+                          const SizedBox(width: 8),
+                          _buildFilterTab('Pending', 'Pending ($pendingCount)'),
+                          const SizedBox(width: 8),
+                          _buildFilterTab('Approved', 'Approved ($approvedCount)'),
+                          const SizedBox(width: 8),
+                          _buildFilterTab('Rejected', 'Rejected ($rejectedCount)'),
                         ],
                       ),
-                      const SizedBox(height: 16),
+                    ),
+                    const SizedBox(height: 10),
 
-                      // Filter Tabs (Sharp Corners)
-                      SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: Text(
+                        '${filtered.length} records',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: AppColors.textMuted,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+
+                    if (_isLoading)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 40),
+                        child: Center(
+                          child: CircularProgressIndicator(color: AppColors.primaryNavy),
+                        ),
+                      )
+                    else if (_error != null)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 28),
+                        child: Column(
                           children: [
-                            _buildFilterTab('All', 'All Entries (${allRecords.length})'),
-                            const SizedBox(width: 8),
-                            _buildFilterTab('Pending', 'Pending ($pendingCount)'),
-                            const SizedBox(width: 8),
-                            _buildFilterTab('Approved', 'Approved ($approvedCount)'),
-                            const SizedBox(width: 8),
-                            _buildFilterTab('Rejected', 'Rejected ($rejectedCount)'),
+                            Text(
+                              _error!,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(fontSize: 13, color: AppColors.errorRed),
+                            ),
+                            const SizedBox(height: 10),
+                            TextButton(onPressed: _fetchLeaves, child: const Text('Retry')),
                           ],
                         ),
-                      ),
-                      const SizedBox(height: 10),
-
-                      // Records Count Row (NO "This Month" element)
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: Text(
-                          '${filtered.length} records',
-                          style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                            color: AppColors.textMuted,
+                      )
+                    else if (filtered.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 28),
+                        child: Center(
+                          child: Text(
+                            'No leave records found.',
+                            style: TextStyle(fontSize: 13, color: AppColors.textMuted),
                           ),
                         ),
-                      ),
-                      const SizedBox(height: 10),
-
-                      // Floating Leave Cards (No outer container box)
-                      if (filtered.isEmpty)
-                        const Padding(
-                          padding: EdgeInsets.symmetric(vertical: 28),
-                          child: Center(
-                            child: Text(
-                              'No leave records found.',
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: AppColors.textMuted,
-                              ),
-                            ),
-                          ),
-                        )
-                      else
-                        ...List.generate(filtered.length, (i) {
-                          final item = filtered[i];
-                          return Padding(
-                            padding: EdgeInsets.only(bottom: i == filtered.length - 1 ? 0 : 12),
-                            child: _LeaveCard(item: item),
-                          );
-                        }),
-                    ]),
-                  ),
+                      )
+                    else
+                      ...List.generate(filtered.length, (i) {
+                        final item = filtered[i];
+                        return Padding(
+                          padding: EdgeInsets.only(bottom: i == filtered.length - 1 ? 0 : 12),
+                          child: _LeaveCard(item: item),
+                        );
+                      }),
+                  ]),
                 ),
-              ],
-            );
-          },
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -227,6 +318,7 @@ class _LeaveCard extends StatelessWidget {
     Color badgeFg;
     switch (item.status) {
       case 'Approved':
+      case 'Availed':
         badgeBg = const Color(0xFFD1FAE5);
         badgeFg = AppColors.emeraldGreen;
         break;
@@ -304,14 +396,14 @@ class _LeaveCard extends StatelessWidget {
               color: AppColors.textPrimary,
             ),
           ),
-          if (item.status == 'Rejected' && item.reason != null && item.reason!.isNotEmpty) ...[
+          if (item.reason != null && item.reason!.isNotEmpty) ...[
             const SizedBox(height: 4),
             Text(
               'Reason: ${item.reason}',
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w500,
-                color: AppColors.crimson,
+                color: item.status == 'Rejected' ? AppColors.crimson : AppColors.textSecondary,
               ),
             ),
           ],

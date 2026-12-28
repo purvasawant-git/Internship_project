@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../config/app_theme.dart';
 import '../widgets/app_brand_header.dart';
 import 'daily_expenses_screen.dart';
+import 'expense_records_screen.dart';
 import 'leave_records_screen.dart';
 import 'records_screen.dart';
 import 'request_leave_screen.dart';
@@ -37,6 +38,11 @@ class MenuScreen extends StatelessWidget {
         title: 'Daily Expenses',
         icon: Icons.account_balance_wallet_outlined,
         onTap: () => _push(context, const DailyExpensesScreen()),
+      ),
+      _MenuTileData(
+        title: 'Expense Records',
+        icon: Icons.receipt_long_outlined,
+        onTap: () => _push(context, const ExpenseRecordsScreen()),
       ),
     ];
 

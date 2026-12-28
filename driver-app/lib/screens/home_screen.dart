@@ -4,6 +4,8 @@ import 'package:provider/provider.dart';
 import '../config/app_theme.dart';
 import '../providers/attendance_provider.dart';
 import '../providers/auth_provider.dart';
+import '../services/device_reliability_service.dart';
+import '../services/live_ping_service.dart';
 import '../services/location_service.dart';
 import '../widgets/category_picker_sheet.dart';
 
@@ -16,28 +18,74 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Timer? _secondTimer;
   Timer? _syncTimer;
+  int _lastSyncSeconds = 0;
   final ValueNotifier<DateTime> _timeNotifier = ValueNotifier<DateTime>(DateTime.now());
 
   @override
   void initState() {
     super.initState();
-    // Refresh today's attendance on screen mount
+    WidgetsBinding.instance.addObserver(this);
+    // Refresh today's attendance and pre-warm GPS cache on screen mount
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       context.read<AttendanceProvider>().fetchTodayAttendance();
+      unawaited(LocationService.prewarmLocation());
+      unawaited(DeviceReliabilityService.checkAndWarnDriver(context));
     });
 
-    // Run second ticker isolated to the clock widget only
+    _startSecondTimer();
+    _scheduleSyncTimer(context.read<AuthProvider>().syncSeconds);
+  }
+
+  void _startSecondTimer() {
+    _secondTimer?.cancel();
     _secondTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) {
         _timeNotifier.value = DateTime.now();
       }
     });
+  }
 
-    // Periodically sync attendance (default 60s, configurable via /v1/config/app)
-    final syncSec = context.read<AuthProvider>().syncSeconds;
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final isForeground = state == AppLifecycleState.resumed;
+    context.read<AuthProvider>().setAppForeground(isForeground);
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden) {
+      _secondTimer?.cancel();
+      _secondTimer = null;
+      _syncTimer?.cancel();
+      _syncTimer = null;
+    } else if (state == AppLifecycleState.resumed && mounted) {
+      _timeNotifier.value = DateTime.now();
+      _startSecondTimer();
+      _scheduleSyncTimer(_lastSyncSeconds > 0 ? _lastSyncSeconds : 60);
+      context.read<AttendanceProvider>().fetchTodayAttendance(silent: true);
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final syncSec = context.watch<AuthProvider>().syncSeconds;
+    if (syncSec != _lastSyncSeconds) {
+      _scheduleSyncTimer(syncSec);
+    }
+    final hasOpenShift = context.watch<AttendanceProvider>().hasOpenShift;
+    if (hasOpenShift) {
+      LivePingService().start();
+    } else {
+      LivePingService().stop();
+    }
+  }
+
+  void _scheduleSyncTimer(int syncSec) {
+    _lastSyncSeconds = syncSec;
+    _syncTimer?.cancel();
     _syncTimer = Timer.periodic(Duration(seconds: syncSec), (_) {
       if (mounted) {
         context.read<AttendanceProvider>().fetchTodayAttendance(silent: true);
@@ -47,8 +95,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _secondTimer?.cancel();
     _syncTimer?.cancel();
+    LivePingService().stop();
     _timeNotifier.dispose();
     super.dispose();
   }
@@ -268,6 +318,9 @@ class _HomeScreenState extends State<HomeScreen> {
     );
     final isPunching = context.select<AttendanceProvider, bool>(
       (att) => att.isPunching,
+    );
+    final punchPhase = context.select<AttendanceProvider, String?>(
+      (att) => att.punchPhase,
     );
     final currentShift = context.select<AttendanceProvider, Map<String, dynamic>?>(
       (att) => att.currentOpenShift,
@@ -748,24 +801,34 @@ class _HomeScreenState extends State<HomeScreen> {
                                       ),
                                       backgroundColor: AppColors.crimson.withValues(alpha: 0.06),
                                     ),
-                                    child: Row(
-                                      mainAxisAlignment: MainAxisAlignment.center,
-                                      children: const [
-                                        Icon(
-                                          Icons.cancel_outlined,
-                                          size: 20,
-                                          color: AppColors.crimson,
-                                        ),
-                                        SizedBox(width: 8),
-                                        Text(
-                                          'Punched by Mistake? Cancel Punch',
-                                          style: TextStyle(
-                                            fontSize: 14,
-                                            fontWeight: FontWeight.w700,
-                                            color: AppColors.crimson,
-                                          ),
-                                        ),
-                                      ],
+                                    child: Selector<AttendanceProvider, int>(
+                                      selector: (_, a) => a.cancelSecondsRemaining,
+                                      builder: (_, secs, _) {
+                                        final mins = secs ~/ 60;
+                                        final rem = (secs % 60).toString().padLeft(2, '0');
+                                        final label = secs > 0
+                                            ? 'Cancel Punch (${mins}m ${rem}s)'
+                                            : 'Punched by Mistake? Cancel Punch';
+                                        return Row(
+                                          mainAxisAlignment: MainAxisAlignment.center,
+                                          children: [
+                                            const Icon(
+                                              Icons.cancel_outlined,
+                                              size: 20,
+                                              color: AppColors.crimson,
+                                            ),
+                                            const SizedBox(width: 8),
+                                            Text(
+                                              label,
+                                              style: const TextStyle(
+                                                fontSize: 14,
+                                                fontWeight: FontWeight.w700,
+                                                color: AppColors.crimson,
+                                              ),
+                                            ),
+                                          ],
+                                        );
+                                      },
                                     ),
                                   ),
                                 ),
@@ -789,13 +852,27 @@ class _HomeScreenState extends State<HomeScreen> {
                                 ),
                               ),
                               child: isPunching
-                                  ? const SizedBox(
-                                      width: 24,
-                                      height: 24,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2.5,
-                                        color: Colors.white,
-                                      ),
+                                  ? Row(
+                                      mainAxisAlignment: MainAxisAlignment.center,
+                                      children: [
+                                        const SizedBox(
+                                          width: 18,
+                                          height: 18,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2.2,
+                                            color: Colors.white,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Text(
+                                          punchPhase ?? 'Saving punch...',
+                                          style: const TextStyle(
+                                            fontSize: 15,
+                                            fontWeight: FontWeight.w700,
+                                            color: Colors.white,
+                                          ),
+                                        ),
+                                      ],
                                     )
                                   : Row(
                                       mainAxisAlignment: MainAxisAlignment.center,

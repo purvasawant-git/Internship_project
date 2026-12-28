@@ -701,7 +701,7 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
                                       final nav = Navigator.of(dialogCtx, rootNavigator: true);
 
                                       // 1. Save profile details (without premature notifyListeners)
-                                      await auth.completeProfileSetup(
+                                      final profileSaved = await auth.completeProfileSetup(
                                         fullName: _nameController.text.trim(),
                                         mobile: _mobileController.text.trim(),
                                         dob: _dobController.text.trim(),
@@ -710,6 +710,16 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
                                         defaultCategory: _selectedCategory ?? '',
                                         notify: false,
                                       );
+
+                                      if (!profileSaved) {
+                                        if (dialogCtx.mounted) {
+                                          setDialogState(() {
+                                            isSaving = false;
+                                            localError = auth.errorMessage ?? 'Failed to save profile details. Please try again.';
+                                          });
+                                        }
+                                        return;
+                                      }
 
                                       // 2. Set new password via backend first-login-password endpoint
                                       final success = await auth.firstLoginResetPassword(newPass);

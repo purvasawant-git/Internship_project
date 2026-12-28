@@ -45,8 +45,8 @@ class _CategoryPickerSheetState extends State<CategoryPickerSheet> {
     'Corporate',
   ];
 
-  List<String> _allCategories = List.from(defaultFallbackCategories);
-  List<String> _filteredCategories = List.from(defaultFallbackCategories);
+  List<String> _allCategories = [];
+  List<String> _filteredCategories = [];
   bool _isLoading = false;
   String? _error;
 
@@ -57,6 +57,8 @@ class _CategoryPickerSheetState extends State<CategoryPickerSheet> {
     if (cached != null && cached.isNotEmpty) {
       _allCategories = List.from(cached);
       _filteredCategories = List.from(cached);
+    } else {
+      _isLoading = true;
     }
     _fetchCategories();
   }
@@ -68,6 +70,12 @@ class _CategoryPickerSheetState extends State<CategoryPickerSheet> {
   }
 
   Future<void> _fetchCategories() async {
+    if (_allCategories.isEmpty && mounted) {
+      setState(() {
+        _isLoading = true;
+        _error = null;
+      });
+    }
     try {
       int? branchId = widget.branchId;
       if (branchId == null) {
@@ -96,6 +104,8 @@ class _CategoryPickerSheetState extends State<CategoryPickerSheet> {
     } catch (_) {
       if (_allCategories.isEmpty) {
         _error = 'Failed to load categories. Please check connection.';
+        _allCategories = List.from(defaultFallbackCategories);
+        _filteredCategories = List.from(defaultFallbackCategories);
       }
     } finally {
       if (mounted) {

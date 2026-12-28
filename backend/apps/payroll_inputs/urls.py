@@ -1,7 +1,8 @@
 from django.urls import path
-from apps.payroll_inputs import views
+from apps.payroll_inputs import driver_views, views
 
 urlpatterns = [
+    path("v1/driver/expenses", driver_views.DriverExpenseListCreateView.as_view(), name="driver-expenses"),
     path("v1/admin/payroll/groups", views.PayrollGroupListCreateView.as_view(), name="payroll-groups"),
     path("v1/admin/payroll/allowances", views.AllowanceTypeListCreateView.as_view(), name="payroll-allowances"),
     path("v1/admin/payroll/salaries", views.DriverSalaryListView.as_view(), name="payroll-salaries"),

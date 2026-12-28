@@ -106,8 +106,8 @@ if _redis_url:
             "OPTIONS": {
                 "CLIENT_CLASS": "django_redis.client.DefaultClient",
                 "IGNORE_EXCEPTIONS": True,
-                "SOCKET_CONNECT_TIMEOUT": float(os.getenv("REDIS_SOCKET_CONNECT_TIMEOUT", "2")),
-                "SOCKET_TIMEOUT": float(os.getenv("REDIS_SOCKET_TIMEOUT", "2")),
+                "SOCKET_CONNECT_TIMEOUT": float(os.getenv("REDIS_SOCKET_CONNECT_TIMEOUT", "0.5")),
+                "SOCKET_TIMEOUT": float(os.getenv("REDIS_SOCKET_TIMEOUT", "0.5")),
             },
         }
     }
@@ -126,10 +126,30 @@ CELERY_ACCEPT_CONTENT = ["json"]
 CELERY_TASK_SERIALIZER = "json"
 CELERY_RESULT_SERIALIZER = "json"
 CELERY_TIMEZONE = "Asia/Kolkata"
+CELERY_BROKER_TRANSPORT_OPTIONS = {
+    "socket_connect_timeout": 1,
+    "socket_timeout": 1,
+    "retry_on_timeout": False,
+    "max_retries": 1,
+}
+CELERY_TASK_PUBLISH_RETRY_POLICY = {
+    "max_retries": 1,
+    "interval_start": 0,
+    "interval_step": 0.2,
+    "interval_max": 0.2,
+}
 CELERY_BEAT_SCHEDULE = {
     "auto-close-stale-shifts": {
         "task": "shifts.auto_close_stale_shifts",
         "schedule": crontab(minute="*/15"),
+    },
+    "replay-pending-outbox-events": {
+        "task": "core.replay_pending_outbox_events",
+        "schedule": crontab(minute="*/5"),
+    },
+    "reconcile-recent-attendance": {
+        "task": "shifts.reconcile_recent_attendance",
+        "schedule": crontab(minute="*/10"),
     },
 }
 

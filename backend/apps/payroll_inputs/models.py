@@ -174,6 +174,7 @@ class ReimbursementClaim(models.Model):
     )
     expense_type = models.CharField(max_length=20, choices=ExpenseType.choices, default=ExpenseType.OTHER)
     bill_date = models.DateField()
+    description = models.CharField(max_length=255, null=True, blank=True)
     claimed_amount = models.DecimalField(max_digits=12, decimal_places=2)
     approved_amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     ocr_extracted_amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)

@@ -1,5 +1,9 @@
+import 'package:dio/dio.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_image_compress/flutter_image_compress.dart';
 import '../config/app_theme.dart';
+import '../services/api_service.dart';
 import '../widgets/app_brand_header.dart';
 import '../widgets/dashed_border_box.dart';
 
@@ -19,12 +23,15 @@ class _DailyExpensesScreenState extends State<DailyExpensesScreen> {
     'Others',
   ];
 
+  final ApiService _api = ApiService();
   String _selectedCategory = 'Fuel';
   DateTime _expenseDate = DateTime.now();
   final _customCategoryController = TextEditingController();
   final _amountController = TextEditingController();
   final _descriptionController = TextEditingController();
   String? _attachedFileName;
+  String? _attachedFilePath;
+  bool _isSubmitting = false;
 
   @override
   void dispose() {
@@ -40,6 +47,12 @@ class _DailyExpensesScreenState extends State<DailyExpensesScreen> {
     return '$dd/$mm/${d.year}';
   }
 
+  String _toIsoDate(DateTime d) {
+    final dd = d.day.toString().padLeft(2, '0');
+    final mm = d.month.toString().padLeft(2, '0');
+    return '${d.year}-$mm-$dd';
+  }
+
   Future<void> _pickDate() async {
     final picked = await showDatePicker(
       context: context,
@@ -52,14 +65,25 @@ class _DailyExpensesScreenState extends State<DailyExpensesScreen> {
     }
   }
 
-  void _pickMockReceipt() {
-    setState(() {
-      _attachedFileName =
-          'receipt_${_selectedCategory.toLowerCase()}_${_expenseDate.day}${_expenseDate.month}.pdf';
-    });
+  Future<void> _pickReceipt() async {
+    try {
+      final result = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['jpg', 'jpeg', 'png', 'pdf'],
+      );
+      if (result.isNotEmpty) {
+        final file = result.first;
+        setState(() {
+          _attachedFileName = file.name;
+          _attachedFilePath = file.path;
+        });
+      }
+    } catch (_) {
+      _showMsg('Unable to open file picker.', isError: true);
+    }
   }
 
-  void _submitExpense() {
+  Future<void> _submitExpense() async {
     final categoryLabel = _selectedCategory == 'Others'
         ? _customCategoryController.text.trim()
         : _selectedCategory;
@@ -67,8 +91,8 @@ class _DailyExpensesScreenState extends State<DailyExpensesScreen> {
       _showMsg('Please specify the expense category.', isError: true);
       return;
     }
-    if (_amountController.text.trim().isEmpty ||
-        (double.tryParse(_amountController.text.trim()) ?? 0) <= 0) {
+    final amountVal = double.tryParse(_amountController.text.trim()) ?? 0;
+    if (amountVal <= 0) {
       _showMsg('Please enter a valid amount.', isError: true);
       return;
     }
@@ -81,8 +105,64 @@ class _DailyExpensesScreenState extends State<DailyExpensesScreen> {
       return;
     }
 
-    _showMsg('Expense submitted for $categoryLabel (₹${_amountController.text.trim()}).');
-    Navigator.of(context).pop();
+    setState(() => _isSubmitting = true);
+
+    try {
+      final formMap = <String, dynamic>{
+        'expense_type': categoryLabel.toUpperCase(),
+        'bill_date': _toIsoDate(_expenseDate),
+        'claimed_amount': amountVal.toStringAsFixed(2),
+        'description': _descriptionController.text.trim(),
+        'receipt_name': _attachedFileName!,
+      };
+      if (_attachedFilePath != null && _attachedFilePath!.isNotEmpty) {
+        final lower = (_attachedFileName ?? '').toLowerCase();
+        final isImage = lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.png');
+        MultipartFile? compressedPart;
+        if (isImage) {
+          try {
+            final bytes = await FlutterImageCompress.compressWithFile(
+              _attachedFilePath!,
+              minWidth: 1280,
+              minHeight: 1280,
+              quality: 70,
+            );
+            if (bytes != null && bytes.isNotEmpty) {
+              compressedPart = MultipartFile.fromBytes(
+                bytes,
+                filename: _attachedFileName!.replaceAll(RegExp(r'\.png$', caseSensitive: false), '.jpg'),
+              );
+            }
+          } catch (_) {
+            // Fall back to original file if compression fails
+          }
+        }
+        formMap['receipt'] = compressedPart ??
+            await MultipartFile.fromFile(
+              _attachedFilePath!,
+              filename: _attachedFileName,
+            );
+      }
+
+      final res = await _api.dio.post(
+        '/v1/driver/expenses',
+        data: FormData.fromMap(formMap),
+        options: Options(contentType: 'multipart/form-data'),
+      );
+
+      if (!mounted) return;
+      if (res.statusCode == 201 || res.statusCode == 200) {
+        _showMsg('Expense submitted for $categoryLabel (₹${_amountController.text.trim()}).');
+        Navigator.of(context).pop(true);
+        return;
+      }
+    } on DioException catch (e) {
+      if (mounted) _showMsg(ApiService.friendlyError(e), isError: true);
+    } catch (_) {
+      if (mounted) _showMsg('Failed to submit expense.', isError: true);
+    } finally {
+      if (mounted) setState(() => _isSubmitting = false);
+    }
   }
 
   void _showMsg(String msg, {bool isError = false}) {
@@ -149,7 +229,6 @@ class _DailyExpensesScreenState extends State<DailyExpensesScreen> {
               const AppBrandHeader(),
               const SizedBox(height: 16),
 
-              // Title Row (Plain Back Arrow + Page Title)
               Row(
                 children: [
                   InkWell(
@@ -176,7 +255,6 @@ class _DailyExpensesScreenState extends State<DailyExpensesScreen> {
               ),
               const SizedBox(height: 20),
 
-              // Direct Form Fields (No outer card, underline inputs)
               _fieldLabel('Expense Category', required: true),
               DropdownButtonFormField<String>(
                 initialValue: _selectedCategory,
@@ -242,7 +320,7 @@ class _DailyExpensesScreenState extends State<DailyExpensesScreen> {
               ),
 
               const SizedBox(height: 16),
-              _fieldLabel('Description (Required)'),
+              _fieldLabel('Description', required: true),
               TextField(
                 controller: _descriptionController,
                 decoration: _underlineDecoration(hintText: 'Diesel, Andheri pump'),
@@ -253,8 +331,11 @@ class _DailyExpensesScreenState extends State<DailyExpensesScreen> {
               DashedUploadBox(
                 label: 'Tap to upload receipt or bill file',
                 selectedFileName: _attachedFileName,
-                onTap: _pickMockReceipt,
-                onClear: () => setState(() => _attachedFileName = null),
+                onTap: _pickReceipt,
+                onClear: () => setState(() {
+                  _attachedFileName = null;
+                  _attachedFilePath = null;
+                }),
               ),
 
               const SizedBox(height: 24),
@@ -262,7 +343,7 @@ class _DailyExpensesScreenState extends State<DailyExpensesScreen> {
                 width: double.infinity,
                 height: 48,
                 child: ElevatedButton(
-                  onPressed: _submitExpense,
+                  onPressed: _isSubmitting ? null : _submitExpense,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppColors.emeraldGreen,
                     foregroundColor: Colors.white,
@@ -271,14 +352,20 @@ class _DailyExpensesScreenState extends State<DailyExpensesScreen> {
                       borderRadius: BorderRadius.zero,
                     ),
                   ),
-                  child: const Text(
-                    'SUBMIT EXPENSE',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.5,
-                    ),
-                  ),
+                  child: _isSubmitting
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        )
+                      : const Text(
+                          'SUBMIT EXPENSE',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.5,
+                          ),
+                        ),
                 ),
               ),
             ],
