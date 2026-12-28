@@ -1,0 +1,20 @@
+services:
+  variance-calculator:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: variance-calculator:latest
+    container_name: variance-calculator-runner
+    env_file:
+      - .env
+    environment:
+      - HEADLESS=true
+      - NON_INTERACTIVE=true
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ./Data:/app/Data
+      - ./logs:/app/logs
+      - ./app/database:/app/app/database
+    shm_size: "2gb"
+    ipc: host
+    restart: "no"
