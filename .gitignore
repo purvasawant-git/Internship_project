@@ -13,12 +13,16 @@ __pycache__/
 *.db
 *.sqlite3
 .pytest_cache/
+.benchmarks/
 .venv/
 
 # node & build
 node_modules/
+build/
 dist/
 **/dist/
+dist.zip
+ms-playwright/
 .eslintcache
 
 # flutter
@@ -34,6 +38,11 @@ cloudflared.exe
 *.exe
 
 # logs & temporary files
+logs/
+scratch/
 *.log
-
 e2e/state.json
+
+# OS files
+Thumbs.db
+.DS_Store

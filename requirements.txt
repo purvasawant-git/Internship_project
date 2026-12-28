@@ -1,0 +1,10 @@
+# Core automation & browser dependencies
+playwright>=1.49.0
+
+# Data processing & Excel manipulation
+pandas>=2.0.0
+openpyxl>=3.1.0
+pdfplumber>=0.11.0
+
+# Environment & utilities
+python-dotenv>=1.0.0

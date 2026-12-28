@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+env/
+venv/
+.venv/
+.env
+.git
+.gitignore
+scratch/
+logs/*.log
+logs/*.png
+.pytest_cache/
+.DS_Store
+requirements-all-packages.txt
