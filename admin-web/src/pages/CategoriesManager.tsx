@@ -258,7 +258,7 @@ export default function CategoriesManager() {
     setFormBranch(defaultBranch)
     setFormCategoryName('Corporate')
     setFormStrClient('')
-    setFormReportingFrom('')
+    setFormReportingFrom('09:00')
     setFormWorkingHours('9.5')
     setFormAllowances([
       { id: '1', name: 'Dinner', fromTime: '21:00', toTime: '23:00', amount: 150 }
@@ -287,14 +287,8 @@ export default function CategoriesManager() {
     e.preventDefault()
 
     let finalName = ''
-    let reportingFrom = '—'
-    let reportingTo = '—'
-    let workingHours = ''
-
     if (formType === 'Corporate') {
       finalName = formCategoryName.trim() || 'Corporate'
-      const dutyMins = parseWorkingHoursToMinutes(formWorkingHours || '9.5')
-      workingHours = formatWorkingHoursDisplay(dutyMins) || (formWorkingHours.trim() ? `${formWorkingHours} hrs` : '9 h 30 m')
     } else {
       const client = formStrClient.trim()
       if (!client) {
@@ -302,11 +296,12 @@ export default function CategoriesManager() {
         return
       }
       finalName = `STR- ${client}`
-      reportingFrom = formReportingFrom || '09:00'
-      const dutyMins = parseWorkingHoursToMinutes(formWorkingHours || '9.5')
-      workingHours = formatWorkingHoursDisplay(dutyMins) || '9 h 30 m'
-      reportingTo = addCalculatedReportingTo || calculateReportingTo(reportingFrom, formWorkingHours) || '18:30'
     }
+
+    const reportingFrom = formReportingFrom || '09:00'
+    const dutyMins = parseWorkingHoursToMinutes(formWorkingHours || '9.5')
+    const workingHours = formatWorkingHoursDisplay(dutyMins) || (formWorkingHours.trim() ? `${formWorkingHours} hrs` : '9 h 30 m')
+    const reportingTo = addCalculatedReportingTo || calculateReportingTo(reportingFrom, formWorkingHours) || '18:30'
 
     const selectedBranch = branches.find((b) => b.name === formBranch)
     if (!selectedBranch) {
@@ -321,8 +316,8 @@ export default function CategoriesManager() {
         name: finalName,
         type: formType,
         branch_id: selectedBranch.id,
-        reporting_from: formType === 'STR' ? reportingFrom : null,
-        reporting_to: formType === 'STR' ? reportingTo : null,
+        reporting_from: reportingFrom,
+        reporting_to: reportingTo,
         working_hours_display: workingHours,
         allowances: validAllowances,
       })
@@ -342,14 +337,12 @@ export default function CategoriesManager() {
       const strippedClient = cat.name.replace(/^STR-\s*/i, '')
       setEditStrClient(strippedClient)
       setEditCategoryName(cat.name)
-      setEditReportingFrom(cat.reporting_from === '—' ? '09:00' : (cat.reporting_from || '09:00'))
-      setEditWorkingHours(cat.working_hours_display || '9 h 30 m')
     } else {
       setEditCategoryName(cat.name)
       setEditStrClient('')
-      setEditReportingFrom('')
-      setEditWorkingHours(cat.working_hours_display || '9.5')
     }
+    setEditReportingFrom(!cat.reporting_from || cat.reporting_from === '—' ? '09:00' : cat.reporting_from)
+    setEditWorkingHours(cat.working_hours_display || '9 h 30 m')
     setEditAllowances([...cat.allowances])
   }
 
@@ -375,14 +368,8 @@ export default function CategoriesManager() {
     if (!editingCategory) return
 
     let finalName = editingCategory.name
-    let reportingFrom = '—'
-    let reportingTo = '—'
-    let workingHours = ''
-
     if (editingCategory.type === 'Corporate') {
       finalName = editCategoryName.trim() || 'Corporate'
-      const dutyMins = parseWorkingHoursToMinutes(editWorkingHours)
-      workingHours = dutyMins > 0 ? formatWorkingHoursDisplay(dutyMins) : (editWorkingHours.trim() || editingCategory.working_hours_display)
     } else {
       const client = editStrClient.trim()
       if (!client) {
@@ -390,18 +377,19 @@ export default function CategoriesManager() {
         return
       }
       finalName = `STR- ${client}`
-      reportingFrom = editReportingFrom || '09:00'
-      const dutyMins = parseWorkingHoursToMinutes(editWorkingHours || '9.5')
-      workingHours = formatWorkingHoursDisplay(dutyMins) || editingCategory.working_hours_display || '9 h 30 m'
-      reportingTo = editCalculatedReportingTo || calculateReportingTo(reportingFrom, editWorkingHours) || '18:30'
     }
+
+    const reportingFrom = editReportingFrom || '09:00'
+    const dutyMins = parseWorkingHoursToMinutes(editWorkingHours || '9.5')
+    const workingHours = dutyMins > 0 ? formatWorkingHoursDisplay(dutyMins) : (editWorkingHours.trim() || editingCategory.working_hours_display || '9 h 30 m')
+    const reportingTo = editCalculatedReportingTo || calculateReportingTo(reportingFrom, editWorkingHours) || '18:30'
 
     const validAllowances = editAllowances.filter((a) => a.name.trim() !== '')
     try {
       const res = await apiClient.put<RideCategoryItem>(`/v1/admin/categories/${editingCategory.id}`, {
         name: finalName,
-        reporting_from: editingCategory.type === 'STR' ? reportingFrom : null,
-        reporting_to: editingCategory.type === 'STR' ? reportingTo : null,
+        reporting_from: reportingFrom,
+        reporting_to: reportingTo,
         working_hours_display: workingHours,
         allowances: validAllowances,
       })
@@ -819,7 +807,7 @@ export default function CategoriesManager() {
       ────────────────────────────────────────────────────────────────────────── */}
       {showAddModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
-          <div className="bg-white w-full max-w-xl rounded-2xl border border-slate-200 shadow-2xl overflow-hidden p-6 sm:p-7 flex flex-col gap-6 my-auto">
+          <div className="bg-white w-full max-w-5xl max-h-[92vh] overflow-y-auto rounded-[10px] border border-slate-200 shadow-2xl p-6 sm:p-7 flex flex-col gap-6 my-auto">
             
             {/* ── CARD 1: Choose the category type (Image 8) ── */}
             {addCardStep === 1 && (
@@ -1047,21 +1035,15 @@ export default function CategoriesManager() {
                       <label className="text-xs font-semibold text-slate-700 mb-1.5 whitespace-nowrap">
                         Reporting from
                       </label>
-                      {formType === 'Corporate' ? (
-                        <div className="w-full h-[38px] flex items-center justify-center text-xs text-slate-400 bg-slate-100/70 border border-slate-200 rounded-xl select-none font-medium">
-                          —
-                        </div>
-                      ) : (
-                        <div className="relative">
-                          <input
-                            type="time"
-                            value={formReportingFrom}
-                            onChange={(e) => setFormReportingFrom(e.target.value)}
-                            className="w-full px-2.5 py-2 text-xs font-mono font-medium text-slate-900 border border-slate-300 rounded-xl focus:outline-none focus:ring-1 focus:ring-slate-900"
-                            required
-                          />
-                        </div>
-                      )}
+                      <div className="relative">
+                        <input
+                          type="time"
+                          value={formReportingFrom}
+                          onChange={(e) => setFormReportingFrom(e.target.value)}
+                          className="w-full px-2.5 py-2 text-xs font-mono font-medium text-slate-900 border border-slate-300 rounded-xl focus:outline-none focus:ring-1 focus:ring-slate-900"
+                          required
+                        />
+                      </div>
                     </div>
 
                     {/* Total Working Hours (Manual) */}
@@ -1091,21 +1073,15 @@ export default function CategoriesManager() {
                       <label className="text-xs font-semibold text-slate-700 mb-1.5 whitespace-nowrap">
                         Reporting to
                       </label>
-                      {formType === 'Corporate' ? (
-                        <div className="w-full h-[38px] flex items-center justify-center text-xs text-slate-400 bg-slate-100/70 border border-slate-200 rounded-xl select-none font-medium">
-                          —
-                        </div>
-                      ) : (
-                        <div className="w-full h-[38px] px-3 text-xs font-mono font-bold text-slate-900 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between">
-                          <span className="flex items-center gap-1.5">
-                            {addCalculatedReportingTo || '—'}
-                            {addDutyMinutes === 1440 && (
-                              <span className="text-[10px] text-purple-600 font-sans font-semibold">(24h cycle)</span>
-                            )}
-                          </span>
-                          <span className="text-[10px] uppercase font-semibold text-slate-400">Auto-calc</span>
-                        </div>
-                      )}
+                      <div className="w-full h-[38px] px-3 text-xs font-mono font-bold text-slate-900 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between">
+                        <span className="flex items-center gap-1.5">
+                          {addCalculatedReportingTo || '—'}
+                          {addDutyMinutes === 1440 && (
+                            <span className="text-[10px] text-purple-600 font-sans font-semibold">(24h cycle)</span>
+                          )}
+                        </span>
+                        <span className="text-[10px] uppercase font-semibold text-slate-400">Auto-calc</span>
+                      </div>
                     </div>
                   </div>
 
@@ -1261,7 +1237,7 @@ export default function CategoriesManager() {
       ────────────────────────────────────────────────────────────────────────── */}
       {editingCategory && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
-          <div className="bg-white w-full max-w-3xl rounded-2xl border border-slate-200 shadow-2xl overflow-hidden p-6 sm:p-7 flex flex-col gap-6 my-auto">
+          <div className="bg-white w-full max-w-5xl max-h-[92vh] overflow-y-auto rounded-[10px] border border-slate-200 shadow-2xl p-6 sm:p-7 flex flex-col gap-6 my-auto">
             {/* Top Bar: Title on left, locked Type & Branch on right */}
             <div className="flex items-start justify-between">
               <div>
@@ -1340,21 +1316,15 @@ export default function CategoriesManager() {
                   <label className="text-xs font-semibold text-slate-700 mb-1.5 whitespace-nowrap">
                     Reporting from
                   </label>
-                  {editingCategory.type === 'Corporate' ? (
-                    <div className="w-full h-[38px] flex items-center justify-center text-xs text-slate-400 bg-slate-100/70 border border-slate-200 rounded-xl select-none font-medium">
-                      —
-                    </div>
-                  ) : (
-                    <div className="relative">
-                      <input
-                        type="time"
-                        value={editReportingFrom}
-                        onChange={(e) => setEditReportingFrom(e.target.value)}
-                        className="w-full px-2.5 py-2 text-xs font-mono font-medium text-slate-900 border border-slate-300 rounded-xl focus:outline-none focus:ring-1 focus:ring-slate-900"
-                        required
-                      />
-                    </div>
-                  )}
+                  <div className="relative">
+                    <input
+                      type="time"
+                      value={editReportingFrom}
+                      onChange={(e) => setEditReportingFrom(e.target.value)}
+                      className="w-full px-2.5 py-2 text-xs font-mono font-medium text-slate-900 border border-slate-300 rounded-xl focus:outline-none focus:ring-1 focus:ring-slate-900"
+                      required
+                    />
+                  </div>
                 </div>
 
                 {/* 3. Total Working Hours (Manual) */}
@@ -1384,21 +1354,15 @@ export default function CategoriesManager() {
                   <label className="text-xs font-semibold text-slate-700 mb-1.5 whitespace-nowrap">
                     Reporting to
                   </label>
-                  {editingCategory.type === 'Corporate' ? (
-                    <div className="w-full h-[38px] flex items-center justify-center text-xs text-slate-400 bg-slate-100/70 border border-slate-200 rounded-xl select-none font-medium">
-                      —
-                    </div>
-                  ) : (
-                    <div className="w-full h-[38px] px-3 text-xs font-mono font-bold text-slate-900 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between">
-                      <span className="flex items-center gap-1.5">
-                        {editCalculatedReportingTo || '—'}
-                        {editDutyMinutes === 1440 && (
-                          <span className="text-[10px] text-purple-600 font-sans font-semibold">(24h cycle)</span>
-                        )}
-                      </span>
-                      <span className="text-[10px] uppercase font-semibold text-slate-400">Auto-calc</span>
-                    </div>
-                  )}
+                  <div className="w-full h-[38px] px-3 text-xs font-mono font-bold text-slate-900 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between">
+                    <span className="flex items-center gap-1.5">
+                      {editCalculatedReportingTo || '—'}
+                      {editDutyMinutes === 1440 && (
+                        <span className="text-[10px] text-purple-600 font-sans font-semibold">(24h cycle)</span>
+                      )}
+                    </span>
+                    <span className="text-[10px] uppercase font-semibold text-slate-400">Auto-calc</span>
+                  </div>
                 </div>
               </div>
 

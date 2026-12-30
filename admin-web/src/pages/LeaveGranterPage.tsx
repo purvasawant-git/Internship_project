@@ -3,6 +3,7 @@ import { apiClient } from '../api/client'
 import { useToast } from '../components/common/Toast'
 import { PageHelpBanner } from '../components/common/PageHelpBanner'
 import { PageTopBar } from '../components/common/PageChrome'
+import { DatePicker, YearPicker } from '../components/common/UnifiedCalendars'
 import { getTodayIst } from '../utils/dateUtils'
 
 export interface LeaveGrantRow {
@@ -32,17 +33,6 @@ const INITIAL_BATCHES: LeaveGrantBatch[] = []
 const GRANT_TYPE_OPTIONS = ['All', 'Mobile Request', 'Ad-hoc']
 const LEAVE_TYPE_OPTIONS = ['All', 'Casual Leave', 'Sick Leave', 'Half Day']
 const STATUS_FILTER_OPTIONS = ['All', 'Pending', 'Approved', 'Rejected']
-const PERIOD_OPTIONS = [
-  'Jan 2024 - Dec 2024',
-  'Jan 2025 - Dec 2025',
-  'Jan 2026 - Dec 2026',
-  'Jan 2027 - Dec 2027',
-]
-
-function extractYearFromPeriod(period: string): number {
-  const match = period.match(/\b(20\d{2})\b/)
-  return match ? parseInt(match[1], 10) : new Date().getFullYear()
-}
 
 export default function LeaveGranterPage() {
   const { showToast } = useToast()
@@ -52,10 +42,7 @@ export default function LeaveGranterPage() {
   const [selectedLeaveType, setSelectedLeaveType] = useState<string>('All')
   const [selectedStatusFilter, setSelectedStatusFilter] = useState<string>('All')
   const [selectedEmployee, setSelectedEmployee] = useState<string>('All')
-  const [selectedPeriod, setSelectedPeriod] = useState<string>(() => {
-    const yr = new Date().getFullYear()
-    return PERIOD_OPTIONS.find((p) => p.includes(String(yr))) || 'Jan 2026 - Dec 2026'
-  })
+  const [selectedYear, setSelectedYear] = useState<number>(() => Number(getTodayIst().slice(0, 4)))
   const [collapsedBatches, setCollapsedBatches] = useState<Set<number>>(new Set())
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false)
   const [showHelp, setShowHelp] = useState<boolean>(false)
@@ -76,8 +63,7 @@ export default function LeaveGranterPage() {
   const fetchGrantBatches = useCallback(async () => {
     setIsRefreshing(true)
     try {
-      const year = extractYearFromPeriod(selectedPeriod)
-      const params: Record<string, string | number> = { year }
+      const params: Record<string, string | number> = { year: selectedYear }
       if (selectedStatusFilter !== 'All') {
         params.status = selectedStatusFilter.toLowerCase()
       }
@@ -88,7 +74,7 @@ export default function LeaveGranterPage() {
     } finally {
       setIsRefreshing(false)
     }
-  }, [selectedPeriod, selectedStatusFilter, showToast])
+  }, [selectedYear, selectedStatusFilter, showToast])
 
   const fetchDrivers = useCallback(async () => {
     try {
@@ -233,7 +219,7 @@ export default function LeaveGranterPage() {
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `Leave_Granter_${selectedPeriod}.csv`
+    a.download = `Leave_Granter_${selectedYear}.csv`
     document.body.appendChild(a)
     a.click()
     document.body.removeChild(a)
@@ -329,20 +315,10 @@ export default function LeaveGranterPage() {
           </div>
         </div>
 
-        {/* Calendar / Period beside Grant Leave */}
+        {/* Calendar / Year beside Grant Leave */}
         <div className="flex flex-wrap items-center gap-2.5">
-          <div className="w-52">
-            <select
-              value={selectedPeriod}
-              onChange={(e) => setSelectedPeriod(e.target.value)}
-              className="w-full h-9 px-3 text-[13px] rounded-[6px] border border-slate-300 bg-white text-slate-800 font-medium focus:outline-none focus:border-rose-500 cursor-pointer"
-            >
-              {PERIOD_OPTIONS.map((p) => (
-                <option key={p} value={p}>
-                  {p}
-                </option>
-              ))}
-            </select>
+          <div className="w-32">
+            <YearPicker value={selectedYear} onChange={setSelectedYear} />
           </div>
           <button
             type="button"
@@ -508,7 +484,7 @@ export default function LeaveGranterPage() {
           {/* Footer Note */}
           <div className="px-4 py-2.5 border-t border-slate-200 bg-slate-50/60 flex items-center justify-between text-xs text-slate-600">
             <span className="font-semibold select-none">
-              Showing {filteredBatches.length} batch(es) for {selectedPeriod}
+              Showing {filteredBatches.length} batch(es) for {selectedYear}
             </span>
             <span className="text-[11px] text-slate-400">
               AutoRiders Leave Allotment & Granter Service
@@ -567,22 +543,17 @@ export default function LeaveGranterPage() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">From Date</label>
-                  <input
-                    type="date"
+                  <DatePicker
                     value={grantForm.fromDate}
-                    onChange={(e) => setGrantForm({ ...grantForm, fromDate: e.target.value })}
-                    className="w-full h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-slate-800"
+                    onChange={(v) => setGrantForm({ ...grantForm, fromDate: v })}
                   />
                 </div>
 
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">To Date</label>
-                  <input
-                    type="date"
-                    disabled={grantForm.durationType !== 'full_day'}
+                  <DatePicker
                     value={grantForm.durationType === 'full_day' ? grantForm.toDate : grantForm.fromDate}
-                    onChange={(e) => setGrantForm({ ...grantForm, toDate: e.target.value })}
-                    className="w-full h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-slate-800 disabled:bg-slate-100"
+                    onChange={(v) => setGrantForm({ ...grantForm, toDate: v })}
                   />
                 </div>
               </div>

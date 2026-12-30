@@ -106,9 +106,13 @@ class AdminCategoryListCreateView(APIView):
             if duty_hours is None:
                 duty_hours = parsed_wh
 
-        rep_from = request.data.get("reporting_from")
-        rep_to = request.data.get("reporting_to")
-        if ctype.upper() == "STR" and rep_from and not rep_to and duty_hours is not None:
+        rep_from = (request.data.get("reporting_from") or "").strip() or None
+        if rep_from == "—":
+            rep_from = None
+        rep_to = (request.data.get("reporting_to") or "").strip() or None
+        if rep_to == "—":
+            rep_to = None
+        if rep_from and not rep_to and duty_hours is not None:
             rep_to = _calc_reporting_to(rep_from, duty_hours)
 
         cat = RideCategory.objects.create(
@@ -141,7 +145,12 @@ class AdminCategoryDetailView(APIView):
         with transaction.atomic():
             for f in ("name", "type", "reporting_from", "reporting_to", "working_hours_display", "allowances"):
                 if f in request.data:
-                    setattr(cat, f, request.data[f])
+                    val = request.data[f]
+                    if f in ("reporting_from", "reporting_to"):
+                        val = (val or "").strip() or None
+                        if val == "—":
+                            val = None
+                    setattr(cat, f, val)
             if "branch_id" in request.data:
                 bid = request.data["branch_id"]
                 if bid and not is_branch_allowed(request.user, int(bid)):
@@ -151,7 +160,9 @@ class AdminCategoryDetailView(APIView):
                 cat.duty_hours = request.data["duty_hours"]
             elif "working_hours_display" in request.data:
                 cat.duty_hours = parse_working_hours_to_decimal(cat.working_hours_display)
-            if cat.type.upper() == "STR" and cat.reporting_from and cat.duty_hours is not None and "reporting_to" not in request.data:
+            if cat.reporting_from and cat.duty_hours is not None and (
+                "reporting_to" not in request.data or not cat.reporting_to
+            ):
                 cat.reporting_to = _calc_reporting_to(cat.reporting_from, cat.duty_hours)
             if "is_active" in request.data:
                 new_active = bool(request.data["is_active"])

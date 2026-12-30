@@ -310,6 +310,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       (auth) => auth.driverName.isNotEmpty ? auth.driverName : 'Driver',
     );
 
+    final hasLoadedOnce = context.select<AttendanceProvider, bool>(
+      (att) => att.hasLoadedOnce,
+    );
     final hasOpenShift = context.select<AttendanceProvider, bool>(
       (att) => att.hasOpenShift,
     );
@@ -366,6 +369,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ? (activeShiftCategory ?? defaultCategory ?? '—')
         : (tempCategory ?? defaultCategory ?? 'Select Category');
 
+
+    if (!hasLoadedOnce) {
+      return const Scaffold(
+        backgroundColor: AppColors.canvas,
+        body: SafeArea(
+          child: Center(
+            child: CircularProgressIndicator(
+              strokeWidth: 2.5,
+              color: AppColors.crimson,
+            ),
+          ),
+        ),
+      );
+    }
 
     return Scaffold(
       backgroundColor: AppColors.canvas,

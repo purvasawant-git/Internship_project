@@ -298,7 +298,6 @@ def upsert_effective_salary_package(
             prev.save(update_fields=["effective_to", "updated_at"])
 
         defaults = {
-            "wage_type": prev.wage_type if prev else "monthly",
             "basic": prev.basic if prev else Decimal("0.00"),
             "hra": prev.hra if prev else Decimal("0.00"),
             "convenience": prev.convenience if prev else Decimal("0.00"),

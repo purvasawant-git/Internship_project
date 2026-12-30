@@ -77,8 +77,19 @@ interface ApiPayrollLine {
     days_in_month?: number
     paid_days?: number
     present_days?: number
+    normal_present_days?: number
+    worked_offday_count?: number
+    half_day_count?: number
+    paid_leave_days?: number
+    granted_absent_days?: number
+    unpaid_leave_days?: number
+    ungranted_absent_days?: number
+    paid_offs_count?: number
     holiday_days?: number
+    sundays_count?: number
     absent_days?: number
+    marked_count?: number
+    marked_items?: Array<{ date: string; reason: string }>
     ot_hours?: number
     allowance?: number
     pending_flagged_count?: number
@@ -160,6 +171,7 @@ export default function PayrollProcessPage() {
   } = useScopedBranchesAndCategories()
 
   const [selectedMonth, setSelectedMonth] = useState(() => getTodayIst().slice(0, 7))
+  const [search, setSearch] = useState('')
   const [showHelp, setShowHelp] = useState(false)
   const [loading, setLoading] = useState(false)
   const [isRunning, setIsRunning] = useState(false)
@@ -296,31 +308,43 @@ export default function PayrollProcessPage() {
   const handleExportCsv = async () => {
     if (!runDetail) return
     try {
+      const params: Record<string, string> = { export_format: 'xlsx' }
+      if (selectedBranch !== 'All') params.branch_id = selectedBranch
+      if (selectedCategory !== 'All') params.category_id = selectedCategory
       const res = await apiClient.get(`/v1/admin/payroll/runs/${runDetail.id}/export`, {
+        params,
         responseType: 'blob',
       })
-      const blob = new Blob([res.data], { type: 'text/csv;charset=utf-8;' })
+      const blob = new Blob([res.data], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      })
       const url = window.URL.createObjectURL(blob)
       const link = document.createElement('a')
       link.href = url
-      link.download = `payroll_${runDetail.pay_month}_run_${runDetail.id}.csv`
+      link.download = `payroll_${runDetail.pay_month}_run_${runDetail.id}.xlsx`
       document.body.appendChild(link)
       link.click()
       link.remove()
       window.URL.revokeObjectURL(url)
     } catch (err: any) {
-      showToast(err?.response?.data?.detail || 'Failed to export payroll CSV', 'error')
+      showToast(err?.response?.data?.detail || 'Failed to export payroll Excel', 'error')
     }
   }
 
   const filteredLines = useMemo(() => {
     const lines = runDetail?.lines || []
+    const q = search.trim().toLowerCase()
     return lines.filter((li) => {
       if (selectedBranch !== 'All' && String(li.branch_id ?? '') !== selectedBranch) return false
       if (selectedCategory !== 'All' && String(li.category_id ?? '') !== selectedCategory) return false
+      if (q) {
+        const nameMatch = (li.driver_name || '').toLowerCase().includes(q)
+        const codeMatch = (li.emp_code || '').toLowerCase().includes(q)
+        if (!nameMatch && !codeMatch) return false
+      }
       return true
     })
-  }, [runDetail, selectedBranch, selectedCategory])
+  }, [runDetail, selectedBranch, selectedCategory, search])
 
   // Totals strictly exclude salary_missing = true rows
   const totals = useMemo(() => {
@@ -412,16 +436,24 @@ export default function PayrollProcessPage() {
                 <span>{isRunning ? 'Running...' : runDetail ? 'Re-run Payroll' : 'Run Payroll'}</span>
               </button>
             )}
-            {canVerify && runDetail?.status === 'COMPUTED' && (
-              <button
-                type="button"
-                onClick={() => void handleVerifyRun()}
-                disabled={isActing}
-                className="h-9 px-3.5 text-[13px] font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-[6px] cursor-pointer disabled:opacity-60"
-              >
-                Verify
-              </button>
-            )}
+            {canVerify && runDetail?.status === 'COMPUTED' && (() => {
+              const monthNotEnded = selectedMonth >= getTodayIst().slice(0, 7)
+              return (
+                <button
+                  type="button"
+                  onClick={() => void handleVerifyRun()}
+                  disabled={isActing || monthNotEnded}
+                  title={
+                    monthNotEnded
+                      ? 'Verification is only allowed after the pay month has ended'
+                      : 'Verify payroll run'
+                  }
+                  className="h-9 px-3.5 text-[13px] font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-[6px] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  Verify
+                </button>
+              )
+            })()}
             {canReopen && (
               <button
                 type="button"
@@ -464,6 +496,9 @@ export default function PayrollProcessPage() {
       </PageHelpBanner>
 
       <PageFilterBar
+        search={search}
+        onSearchChange={setSearch}
+        searchPlaceholder="Search driver..."
         branches={branches}
         selectedBranch={selectedBranch}
         onBranchChange={setSelectedBranch}
@@ -508,7 +543,7 @@ export default function PayrollProcessPage() {
                   2. Salary Package
                 </th>
                 <th colSpan={10} className="py-2.5 px-4 bg-emerald-50/70 text-emerald-950 border-r-2 border-slate-400">
-                  3. Current Salary (Attendance Days)
+                  3. Attendance
                 </th>
                 <th colSpan={5} className="py-2.5 px-4 bg-teal-50/70 text-teal-950 border-r-2 border-slate-400">
                   4. Attendance based Salary
@@ -545,13 +580,13 @@ export default function PayrollProcessPage() {
                 <th className="py-3 px-4 text-right font-bold text-slate-900 border-r-2 border-slate-400">Total</th>
 
                 <th className="py-3 px-3 text-center border-r border-slate-300/80">Days month</th>
-                <th className="py-3 px-3 text-center border-r border-slate-300/80">Paid Leave</th>
-                <th className="py-3 px-3 text-center border-r border-slate-300/80">Absent</th>
                 <th className="py-3 px-3 text-center border-r border-slate-300/80">Present</th>
-                <th className="py-3 px-3 text-center border-r border-slate-300/80">Half Day</th>
+                <th className="py-3 px-3 text-center border-r border-slate-300/80">Worked on Off Day</th>
                 <th className="py-3 px-3 text-center border-r border-slate-300/80">Paid Offs</th>
                 <th className="py-3 px-3 text-center border-r border-slate-300/80">Paid Holidays</th>
-                <th className="py-3 px-3 text-center border-r border-slate-300/80">Sundays</th>
+                <th className="py-3 px-3 text-center border-r border-slate-300/80">Marked</th>
+                <th className="py-3 px-3 text-center border-r border-slate-300/80">Ungranted Absent</th>
+                <th className="py-3 px-3 text-center border-r border-slate-300/80">Granted Absent</th>
                 <th className="py-3 px-3 text-center border-r border-slate-300/80">Actual Duty day</th>
                 <th className="py-3 px-3.5 text-center font-bold text-slate-900 border-r-2 border-slate-400">Days Pay</th>
 
@@ -671,12 +706,6 @@ export default function PayrollProcessPage() {
                               Off-day cap breached
                             </span>
                           )}
-                          {!missing && bd?.esic && (
-                            <span className="text-[10px] text-slate-500">
-                              ESIC: {bd.esic.covered ? 'Covered' : 'Not covered'} · {bd.esic.working_days}d ·{' '}
-                              {fmtMoney(bd.esic.total_wages)} · Total {fmtMoney(bd.esic.total)}
-                            </span>
-                          )}
                         </div>
                       </td>
 
@@ -697,23 +726,54 @@ export default function PayrollProcessPage() {
                         {missing ? '-' : fmtMoney(pkgTotal)}
                       </td>
 
-                      {/* 3. Current Salary / Attendance Days */}
+                      {/* 3. Attendance Breakdown */}
                       <td className="py-3 px-3 text-center font-mono text-slate-700 border-r border-slate-100">
                         {fmtNum(att?.days_in_month)}
                       </td>
-                      <td className="py-3 px-3 text-center text-slate-500 border-r border-slate-100">-</td>
-                      <td className="py-3 px-3 text-center font-mono text-slate-700 border-r border-slate-100">
-                        {fmtNum(att?.absent_days)}
+                      <td className="py-3 px-3 text-center font-mono text-slate-800 border-r border-slate-100">
+                        {fmtNum(att?.normal_present_days ?? att?.present_days)}
+                      </td>
+                      <td className="py-3 px-3 text-center font-mono text-emerald-700 border-r border-slate-100">
+                        {fmtNum(att?.worked_offday_count ?? att?.extra_days ?? 0)}
                       </td>
                       <td className="py-3 px-3 text-center font-mono text-slate-700 border-r border-slate-100">
-                        {fmtNum(att?.present_days)}
+                        {fmtNum(att?.paid_offs_count ?? 0)}
                       </td>
-                      <td className="py-3 px-3 text-center text-slate-500 border-r border-slate-100">-</td>
-                      <td className="py-3 px-3 text-center text-slate-500 border-r border-slate-100">-</td>
                       <td className="py-3 px-3 text-center font-mono text-slate-700 border-r border-slate-100">
                         {fmtNum(att?.holiday_days)}
                       </td>
-                      <td className="py-3 px-3 text-center text-slate-500 border-r border-slate-100">-</td>
+                      <td className="py-3 px-3 text-center font-mono border-r border-slate-100 relative group">
+                        <span
+                          className={`inline-flex items-center justify-center px-2 py-0.5 rounded-[5px] text-xs font-semibold ${
+                            (att?.marked_count ?? 0) > 0
+                              ? 'bg-amber-50 text-amber-800 border border-amber-200 cursor-pointer'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          {fmtNum(att?.marked_count ?? 0)}
+                        </span>
+                        {(att?.marked_items?.length ?? 0) > 0 && (
+                          <div className="hidden group-hover:block absolute left-1/2 -translate-x-1/2 top-full mt-1 w-72 max-h-56 overflow-y-auto bg-white border border-slate-200 shadow-xl rounded-[6px] p-2.5 text-left z-50 whitespace-normal">
+                            <div className="text-[11px] font-semibold text-slate-800 border-b border-slate-100 pb-1 mb-1.5">
+                              Marked Dates ({att?.marked_count})
+                            </div>
+                            <div className="space-y-1 text-[11px] text-slate-700">
+                              {att?.marked_items?.map((mi) => (
+                                <div key={`${mi.date}-${mi.reason}`} className="leading-snug">
+                                  <span className="font-mono font-semibold text-slate-900">{mi.date}</span>
+                                  <span> : {mi.reason}</span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 text-center font-mono text-rose-700 border-r border-slate-100">
+                        {fmtNum(att?.ungranted_absent_days ?? att?.absent_days)}
+                      </td>
+                      <td className="py-3 px-3 text-center font-mono text-blue-700 border-r border-slate-100">
+                        {fmtNum(att?.granted_absent_days ?? att?.paid_leave_days ?? 0)}
+                      </td>
                       <td className="py-3 px-3 text-center font-mono text-slate-800 border-r border-slate-100">
                         {fmtNum(att?.paid_days)}
                       </td>

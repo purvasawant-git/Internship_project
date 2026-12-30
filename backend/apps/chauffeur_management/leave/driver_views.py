@@ -32,7 +32,11 @@ def _normalize_leave_type(raw: str | None) -> str:
 def _serialize_driver_leave(leave: DriverLeave) -> dict:
     approver_name = ""
     if leave.approved_by_id:
-        approver_name = leave.approved_by.email or leave.approved_by.username or ""
+        prof = getattr(leave.approved_by, "admin_profile", None)
+        approver_name = (
+            (prof.name if prof and prof.name else "").strip()
+            or (leave.approved_by.username or "")
+        )
     return {
         "id": leave.id,
         "leave_type": leave.leave_type,
@@ -54,7 +58,7 @@ class DriverLeaveListCreateView(APIView):
 
     def get(self, request):
         driver = request.user.driver_profile
-        qs = DriverLeave.objects.select_related("approved_by").filter(driver=driver)
+        qs = DriverLeave.objects.select_related("approved_by", "approved_by__admin_profile").filter(driver=driver)
         status_filter = (request.query_params.get("status") or "").strip().lower()
         if status_filter and status_filter != "all":
             qs = qs.filter(status=status_filter)

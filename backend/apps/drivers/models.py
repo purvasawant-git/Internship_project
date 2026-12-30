@@ -89,6 +89,9 @@ class EmployeeProfile(models.Model):
     leaving_date = models.DateField(null=True, blank=True)
     gender = models.CharField(max_length=20, default="Male")
     is_disabled = models.BooleanField(default=False)
+    disability_details = models.CharField(max_length=255, null=True, blank=True)
+    blood_group = models.CharField(max_length=10, null=True, blank=True)
+    address = models.TextField(null=True, blank=True)
     esic_is_eligible = models.BooleanField(default=False)
     esic_active_until = models.IntegerField(null=True, blank=True)  # YYYYMM
     esic_period_history = models.JSONField(default=dict, blank=True)

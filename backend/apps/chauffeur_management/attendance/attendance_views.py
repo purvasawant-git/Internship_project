@@ -523,11 +523,13 @@ class AdminAttendanceBulkUpdateView(APIView):
     def put(self, request):
         if not has_perm(request.user, "edit_attendance"):
             return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
-        updates = request.data.get("updates") or []
+        updates = request.data.get("updates") or request.data.get("items") or []
         if not isinstance(updates, list) or not updates:
             return Response({"detail": "updates list is required."}, status=status.HTTP_400_BAD_REQUEST)
 
+        from apps.payroll_processing.services import recalculate_unlocked_payroll_for_driver_month
         saved = 0
+        touched_months: set[tuple[int, int, int]] = set()
         with transaction.atomic():
             for item in updates:
                 drv = Driver.objects.filter(id=int(item["driver_id"])).first()
@@ -545,14 +547,22 @@ class AdminAttendanceBulkUpdateView(APIView):
                     defaults={"branch_id": drv.branch_id, "status": item.get("status", "present")},
                 )
                 old_vals = _snapshot_master_values(master)
+                new_status = item.get("status", master.status)
                 if "status" in item:
-                    master.status = item["status"]
+                    master.status = new_status
                 if "note" in item:
                     master.note = item["note"]
+                if old_vals["status"] == "review" and new_status != "review":
+                    master.is_flagged = False
+                    master.flag_resolution = "rejected" if new_status == "absent" else "approved"
+                    master.resolved_by = request.user
+                    master.resolved_at = timezone.now()
+                    master.resolution_reason = item.get("note") or f"Status changed from review to {new_status}"
                 _apply_manual_status_zeroing(master, drv.id, t_date)
                 master.locked_by_override = True
                 master.updated_by = request.user
                 master.save()
+                touched_months.add((drv.id, t_date.year, t_date.month))
                 AuditLog.objects.create(
                     admin=request.user,
                     action="attendance_override",

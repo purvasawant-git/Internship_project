@@ -22,11 +22,18 @@ MIN_PUNCH_OUT_FREEZE_SECS = 180
 
 
 def serialize_shift(s: ShiftPunch) -> dict:
+    duty_hrs = None
+    if hasattr(s, "driver") and s.driver_id:
+        if getattr(s.driver, "default_duty_hours", None) is not None:
+            duty_hrs = float(s.driver.default_duty_hours)
+        elif getattr(s.driver, "ride_category_id", None) and getattr(s.driver.ride_category, "shift_hours", None) is not None:
+            duty_hrs = float(s.driver.ride_category.shift_hours)
     return {
         "id": s.id,
         "driver_id": s.driver_id,
         "driver_name": s.driver.name if hasattr(s, "driver") and s.driver_id else None,
         "driver_mobile": s.driver.mobile if hasattr(s, "driver") and s.driver_id else None,
+        "driver_duty_hours": duty_hrs,
         "branch_id": s.branch_id,
         "branch_name": s.driver.branch.name if hasattr(s, "driver") and s.driver_id and s.driver.branch_id else None,
         "business_date": s.business_date.isoformat(),
@@ -67,12 +74,19 @@ class DriverTodayAttendanceView(APIView):
         today = ist_today()
 
         shifts = list(
-            ShiftPunch.objects.select_related("driver", "driver__branch")
+            ShiftPunch.objects.select_related("driver", "driver__branch", "driver__ride_category")
             .filter(driver=driver, business_date=today)
             .exclude(status=ShiftStatus.CANCELLED)
             .order_by("shift_no")
         )
         open_shift = next((s for s in shifts if s.status == ShiftStatus.OPEN), None)
+        if open_shift is None:
+            open_shift = (
+                ShiftPunch.objects.select_related("driver", "driver__branch", "driver__ride_category")
+                .filter(driver=driver, status=ShiftStatus.OPEN)
+                .order_by("-punch_in_at")
+                .first()
+            )
         can_cancel = False
         cancel_secs = 0
         if open_shift:

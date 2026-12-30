@@ -6,6 +6,9 @@ import { useScopedBranchesAndCategories } from '../../hooks/useScopedBranchesAnd
 import { useToast } from '../../components/common/Toast'
 import { PageHelpBanner } from '../../components/common/PageHelpBanner'
 import { PageTopBar, PageFilterBar } from '../../components/common/PageChrome'
+import { SearchableDriverSelect } from '../../components/common/SearchableDriverSelect'
+import { MonthPicker } from '../../components/common/UnifiedCalendars'
+import { getTodayIst } from '../../utils/dateUtils'
 
 export interface LoanRecord {
   id: number
@@ -90,15 +93,20 @@ export default function PayrollInputsLoanPage() {
   const [showModal, setShowModal] = useState(false)
   const [form, setForm] = useState({
     driverId: '',
-    principal: 25000,
-    interestRate: 6,
-    installments: 10,
+    principal: '',
+    interestRate: '',
+    installments: '',
+    startMonth: getTodayIst().slice(0, 7),
     granter1Id: '',
     granter2Id: '',
   })
 
   // Edit Loan Modal
   const [editingLoan, setEditingLoan] = useState<LoanRecord | null>(null)
+  // Skip/Pause Month Modal
+  const [skippingLoan, setSkippingLoan] = useState<LoanRecord | null>(null)
+  const [skipMonth, setSkipMonth] = useState(() => getTodayIst().slice(0, 7))
+  const [skipSubmitting, setSkipSubmitting] = useState(false)
 
   const fetchLoansAndDrivers = useCallback(async () => {
     setLoading(true)
@@ -149,9 +157,9 @@ export default function PayrollInputsLoanPage() {
   }
 
   const { emi: computedMonthlyEMI, totalPayable: computedTotalPayable } = computeEmiAndTotal(
-    form.principal,
-    form.interestRate,
-    form.installments
+    Number(form.principal) || 0,
+    Number(form.interestRate) || 0,
+    Number(form.installments) || 1
   )
 
   const handleCreateLoan = async (e: React.FormEvent) => {
@@ -160,19 +168,34 @@ export default function PayrollInputsLoanPage() {
       showToast('Please select a driver', 'error')
       return
     }
+    const principalNum = Number(form.principal)
+    const rateNum = form.interestRate === '' ? 0 : Number(form.interestRate)
+    const monthsNum = Number(form.installments)
+    if (!principalNum || principalNum < 100 || rateNum < 0 || !monthsNum || monthsNum < 1) {
+      showToast('Enter valid Principal (>= ₹100), Interest % (>= 0), and Months (>= 1)', 'error')
+      return
+    }
     setSubmitting(true)
     try {
       const res = await apiClient.post('/v1/admin/payroll/loans', {
         driver_id: Number(form.driverId),
-        principal: form.principal,
-        interest_rate: form.interestRate,
-        installments: form.installments,
+        principal: principalNum,
+        interest_rate: rateNum,
+        installments: monthsNum,
+        start_pay_month: Number(form.startMonth.replace('-', '')),
         granter_1_driver_id: form.granter1Id ? Number(form.granter1Id) : null,
         granter_2_driver_id: form.granter2Id ? Number(form.granter2Id) : null,
       })
       const created = mapApiLoan(res.data)
       setLoans((prev) => [created, ...prev])
-      setForm((prev) => ({ ...prev, granter1Id: '', granter2Id: '' }))
+      setForm((prev) => ({
+        ...prev,
+        principal: '',
+        interestRate: '',
+        installments: '',
+        granter1Id: '',
+        granter2Id: '',
+      }))
       setShowModal(false)
       showToast(
         `Loan ${created.loanCode} issued for ${created.name}. EMI: ₹${created.monthlyEMI.toLocaleString('en-IN')}/mo`,
@@ -364,6 +387,19 @@ export default function PayrollInputsLoanPage() {
                     {canEdit && (
                       <td className="py-2.5 px-4 text-center">
                         <div className="flex items-center justify-center gap-1.5">
+                          {l.status === 'Active' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSkippingLoan(l)
+                                setSkipMonth(getTodayIst().slice(0, 7))
+                              }}
+                              title="Skip / Resume month EMI"
+                              className="p-1.5 text-slate-500 hover:text-amber-700 hover:bg-amber-50 rounded-[6px] cursor-pointer"
+                            >
+                              <span className="material-symbols-outlined text-[16px]">pause_circle</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => setEditingLoan({ ...l })}
@@ -408,18 +444,20 @@ export default function PayrollInputsLoanPage() {
             <form onSubmit={handleCreateLoan} className="p-5 space-y-3.5 text-[13px]">
               <div>
                 <label className="block text-[12px] font-medium text-slate-600 mb-1">Driver</label>
-                <select
+                <SearchableDriverSelect
+                  drivers={driverOptions}
                   value={form.driverId}
-                  onChange={(e) => setForm({ ...form, driverId: e.target.value })}
+                  onChange={(id) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      driverId: id,
+                      granter1Id: prev.granter1Id === id ? '' : prev.granter1Id,
+                      granter2Id: prev.granter2Id === id ? '' : prev.granter2Id,
+                    }))
+                  }
+                  placeholder="Type driver name or initials..."
                   required
-                  className="w-full h-9 px-3 border border-slate-300 rounded-[6px] bg-white text-[13px] focus:outline-none focus:border-rose-500"
-                >
-                  {driverOptions.map((d) => (
-                    <option key={d.driver_id} value={String(d.driver_id)}>
-                      {d.name} ({d.emp_code})
-                    </option>
-                  ))}
-                </select>
+                />
               </div>
               <div className="grid grid-cols-3 gap-2.5">
                 <div>
@@ -427,8 +465,10 @@ export default function PayrollInputsLoanPage() {
                   <input
                     type="number"
                     min={100}
+                    required
+                    placeholder="e.g. 50000"
                     value={form.principal}
-                    onChange={(e) => setForm({ ...form, principal: Number(e.target.value) })}
+                    onChange={(e) => setForm({ ...form, principal: e.target.value })}
                     className="w-full h-9 px-3 border border-slate-300 rounded-[6px] text-[13px] focus:outline-none focus:border-rose-500"
                   />
                 </div>
@@ -438,8 +478,9 @@ export default function PayrollInputsLoanPage() {
                     type="number"
                     min={0}
                     step="0.5"
+                    placeholder="e.g. 0"
                     value={form.interestRate}
-                    onChange={(e) => setForm({ ...form, interestRate: Number(e.target.value) })}
+                    onChange={(e) => setForm({ ...form, interestRate: e.target.value })}
                     className="w-full h-9 px-3 border border-slate-300 rounded-[6px] text-[13px] focus:outline-none focus:border-rose-500"
                   />
                 </div>
@@ -449,46 +490,53 @@ export default function PayrollInputsLoanPage() {
                     type="number"
                     min={1}
                     max={60}
+                    required
+                    placeholder="e.g. 12"
                     value={form.installments}
-                    onChange={(e) => setForm({ ...form, installments: Number(e.target.value) })}
+                    onChange={(e) => setForm({ ...form, installments: e.target.value })}
                     className="w-full h-9 px-3 border border-slate-300 rounded-[6px] text-[13px] focus:outline-none focus:border-rose-500"
                   />
                 </div>
               </div>
+              <div>
+                <label className="block text-[12px] font-medium text-slate-600 mb-1">First Deduction Month</label>
+                <MonthPicker
+                  value={form.startMonth}
+                  onChange={(m) => setForm((prev) => ({ ...prev, startMonth: m }))}
+                />
+              </div>
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
                   <label className="block text-[12px] font-medium text-slate-600 mb-1">Granter 1 (Optional)</label>
-                  <select
+                  <SearchableDriverSelect
+                    drivers={driverOptions.filter((d) => String(d.driver_id) !== form.driverId)}
                     value={form.granter1Id}
-                    onChange={(e) => setForm({ ...form, granter1Id: e.target.value })}
-                    className="w-full h-9 px-3 border border-slate-300 rounded-[6px] bg-white text-[13px] focus:outline-none focus:border-rose-500"
-                  >
-                    <option value="">None</option>
-                    {driverOptions
-                      .filter((d) => String(d.driver_id) !== form.driverId)
-                      .map((d) => (
-                        <option key={d.driver_id} value={String(d.driver_id)}>
-                          {d.name}
-                        </option>
-                      ))}
-                  </select>
+                    onChange={(id) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        granter1Id: id,
+                        granter2Id: prev.granter2Id === id ? '' : prev.granter2Id,
+                      }))
+                    }
+                    placeholder="Search granter 1..."
+                    allowNone
+                    noneLabel="None"
+                  />
                 </div>
                 <div>
                   <label className="block text-[12px] font-medium text-slate-600 mb-1">Granter 2 (Optional)</label>
-                  <select
+                  <SearchableDriverSelect
+                    drivers={driverOptions.filter(
+                      (d) =>
+                        String(d.driver_id) !== form.driverId &&
+                        String(d.driver_id) !== form.granter1Id
+                    )}
                     value={form.granter2Id}
-                    onChange={(e) => setForm({ ...form, granter2Id: e.target.value })}
-                    className="w-full h-9 px-3 border border-slate-300 rounded-[6px] bg-white text-[13px] focus:outline-none focus:border-rose-500"
-                  >
-                    <option value="">None</option>
-                    {driverOptions
-                      .filter((d) => String(d.driver_id) !== form.driverId)
-                      .map((d) => (
-                        <option key={d.driver_id} value={String(d.driver_id)}>
-                          {d.name}
-                        </option>
-                      ))}
-                  </select>
+                    onChange={(id) => setForm((prev) => ({ ...prev, granter2Id: id }))}
+                    placeholder="Search granter 2..."
+                    allowNone
+                    noneLabel="None"
+                  />
                 </div>
               </div>
               <div className="p-3 bg-slate-50 border border-slate-200 rounded-[6px] flex justify-between text-[12px]">
@@ -615,6 +663,83 @@ export default function PayrollInputsLoanPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Skip / Resume Month EMI Modal */}
+      {skippingLoan && (
+        <div className="fixed inset-0 bg-slate-900/40 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-[8px] border border-slate-200 shadow-xl w-full max-w-sm overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+              <h3 className="text-[15px] font-semibold text-slate-900">
+                Pause / Resume EMI ({skippingLoan.loanCode})
+              </h3>
+              <button
+                type="button"
+                onClick={() => setSkippingLoan(null)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[20px]">close</span>
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-[13px]">
+              <p className="text-[12px] text-slate-600">
+                Driver: <strong className="text-slate-900">{skippingLoan.name}</strong>. Skipping a month pauses that month&apos;s EMI deduction and defers it by 1 month at the end of the schedule.
+              </p>
+              <div>
+                <label className="block text-[12px] font-medium text-slate-600 mb-1">Target Month</label>
+                <MonthPicker value={skipMonth} onChange={setSkipMonth} />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={skipSubmitting}
+                  onClick={async () => {
+                    setSkipSubmitting(true)
+                    try {
+                      await apiClient.post(`/v1/admin/payroll/loans/${skippingLoan.id}/skip-month`, {
+                        pay_month: Number(skipMonth.replace('-', '')),
+                        action: 'resume',
+                      })
+                      showToast(`Resumed ${skipMonth} EMI for ${skippingLoan.name}`, 'success')
+                      setSkippingLoan(null)
+                      void fetchLoansAndDrivers()
+                    } catch (err: any) {
+                      showToast(err?.response?.data?.detail || 'Failed to resume EMI', 'error')
+                    } finally {
+                      setSkipSubmitting(false)
+                    }
+                  }}
+                  className="h-9 px-3.5 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-[6px] hover:bg-slate-50 cursor-pointer disabled:opacity-60"
+                >
+                  Resume Month
+                </button>
+                <button
+                  type="button"
+                  disabled={skipSubmitting}
+                  onClick={async () => {
+                    setSkipSubmitting(true)
+                    try {
+                      await apiClient.post(`/v1/admin/payroll/loans/${skippingLoan.id}/skip-month`, {
+                        pay_month: Number(skipMonth.replace('-', '')),
+                        action: 'skip',
+                      })
+                      showToast(`Skipped ${skipMonth} EMI for ${skippingLoan.name}`, 'success')
+                      setSkippingLoan(null)
+                      void fetchLoansAndDrivers()
+                    } catch (err: any) {
+                      showToast(err?.response?.data?.detail || 'Failed to skip EMI', 'error')
+                    } finally {
+                      setSkipSubmitting(false)
+                    }
+                  }}
+                  className="h-9 px-4 text-[13px] font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-[6px] cursor-pointer disabled:opacity-60"
+                >
+                  {skipSubmitting ? 'Updating...' : 'Skip Month'}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

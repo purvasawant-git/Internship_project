@@ -28,7 +28,7 @@ class AutoRidersDriverApp extends StatelessWidget {
         ),
       ],
       child: MaterialApp(
-        title: 'AutoRiders Driver',
+        title: 'DUTIQ',
         debugShowCheckedModeBanner: false,
         theme: AppTheme.lightTheme,
         home: const AuthWrapper(),

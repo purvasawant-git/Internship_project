@@ -122,7 +122,9 @@ export const LiveDriversTable = memo(function LiveDriversTable({
                         {d.address}
                       </div>
                       <div className="text-[11px] text-slate-400 font-mono">
-                        {d.lat.toFixed(4)}, {d.lng.toFixed(4)}
+                        {typeof d.lat === 'number' && typeof d.lng === 'number' && Number.isFinite(d.lat) && Number.isFinite(d.lng)
+                          ? `${d.lat.toFixed(4)}, ${d.lng.toFixed(4)}`
+                          : 'No GPS ping'}
                       </div>
                     </div>
                   </td>
@@ -192,8 +194,10 @@ export const LiveDriversTable = memo(function LiveDriversTable({
                           <strong className="text-slate-800">Speed:</strong> {d.speedKmh} km/h
                         </span>
                         <span>
-                          <strong className="text-slate-800">Co-ordinates:</strong> Lat {d.lat.toFixed(4)}, Lng{' '}
-                          {d.lng.toFixed(4)}
+                          <strong className="text-slate-800">Co-ordinates:</strong>{' '}
+                          {typeof d.lat === 'number' && typeof d.lng === 'number' && Number.isFinite(d.lat) && Number.isFinite(d.lng)
+                            ? `Lat ${d.lat.toFixed(4)}, Lng ${d.lng.toFixed(4)}`
+                            : 'No GPS ping'}
                         </span>
                         <span>
                           <strong className="text-slate-800">Last Updated:</strong> {d.lastUpdated}

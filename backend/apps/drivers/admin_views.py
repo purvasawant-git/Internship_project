@@ -79,6 +79,9 @@ def serialize_driver(d: Driver, include_sensitive: bool = False) -> dict:
             "leaving_date": prof.leaving_date.isoformat() if prof.leaving_date else None,
             "gender": prof.gender,
             "is_disabled": prof.is_disabled,
+            "disability_details": prof.disability_details,
+            "blood_group": prof.blood_group,
+            "address": prof.address,
             "esic_is_eligible": prof.esic_is_eligible,
             "esic_active_until": prof.esic_active_until,
             "dl_number": prof.dl_number,
@@ -100,12 +103,17 @@ def _upsert_sensitive_profile(driver: Driver, data: dict) -> str | None:
             if err:
                 return err
             setattr(prof, df, parsed)
-    for plain in ("gender", "dl_number", "bank_name", "bank_ifsc"):
+    for plain in ("gender", "dl_number", "bank_name", "bank_ifsc", "disability_details", "blood_group", "address"):
         if plain in data:
-            setattr(prof, plain, data[plain])
+            val = data[plain]
+            setattr(prof, plain, val.strip() if isinstance(val, str) else val)
     for bf in ("is_disabled", "esic_is_eligible"):
         if bf in data:
             setattr(prof, bf, bool(data[bf]))
+    if not prof.is_disabled:
+        prof.disability_details = None
+    elif not (prof.disability_details or "").strip():
+        return "Disability details are required when disability is enabled."
     if "esic_active_until" in data:
         prof.esic_active_until = int(data["esic_active_until"]) if data["esic_active_until"] else None
     if "pan_number" in data:
@@ -198,32 +206,72 @@ class AdminDriverListCreateView(APIView):
 
         is_active = bool(request.data.get("is_active", True))
         raw_pw = (request.data.get("password") or "").strip() or "driver@autoriders"
-        with transaction.atomic():
-            user = User.objects.create_user(
-                username=mobile,
-                mobile=mobile,
-                password=raw_pw,
-                user_type=UserType.DRIVER,
-                is_active=is_active,
-                must_change_password=True,
-            )
-            driver = Driver.objects.create(
-                user=user,
-                name=name,
-                mobile=mobile,
-                branch_id=branch_id_int,
-                ride_category_id=request.data.get("ride_category_id"),
-                source_company=request.data.get("source_company"),
-                employment_type=request.data.get("employment_type") or EmploymentType.REGULAR,
-                custom_reporting_from=request.data.get("custom_reporting_from"),
-                custom_reporting_to=request.data.get("custom_reporting_to"),
-                is_active=is_active,
-            )
-            if has_perm(request.user, "view_sensitive_profile"):
-                err = _upsert_sensitive_profile(driver, request.data)
-                if err:
-                    raise ValueError(err)
-        return Response({"driver": serialize_driver(driver, include_sensitive=has_perm(request.user, "view_sensitive_profile")), "temp_password": raw_pw}, status=status.HTTP_201_CREATED)
+        has_salary_payload = any(
+            k in request.data and request.data.get(k) not in (None, "")
+            for k in ("basic", "hra", "convenience", "other_allowance", "overtime_rate")
+        )
+        salary_updates = {}
+        if has_salary_payload:
+            from decimal import Decimal, InvalidOperation
+            for fld in ("basic", "hra", "convenience", "other_allowance", "overtime_rate"):
+                raw_v = request.data.get(fld, 0)
+                try:
+                    dec_v = Decimal(str(raw_v if raw_v not in (None, "") else 0))
+                except (InvalidOperation, TypeError, ValueError):
+                    return Response({"detail": f"Invalid {fld} amount."}, status=status.HTTP_400_BAD_REQUEST)
+                if dec_v < Decimal("0"):
+                    return Response({"detail": f"{fld} cannot be negative."}, status=status.HTTP_400_BAD_REQUEST)
+                salary_updates[fld] = dec_v
+
+        try:
+            with transaction.atomic():
+                user = User.objects.create_user(
+                    username=mobile,
+                    mobile=mobile,
+                    password=raw_pw,
+                    user_type=UserType.DRIVER,
+                    is_active=is_active,
+                    must_change_password=True,
+                )
+                driver = Driver.objects.create(
+                    user=user,
+                    name=name,
+                    mobile=mobile,
+                    branch_id=branch_id_int,
+                    ride_category_id=request.data.get("ride_category_id"),
+                    source_company=request.data.get("source_company"),
+                    employment_type=request.data.get("employment_type") or EmploymentType.REGULAR,
+                    custom_reporting_from=request.data.get("custom_reporting_from"),
+                    custom_reporting_to=request.data.get("custom_reporting_to"),
+                    is_active=is_active,
+                )
+                profile_keys = (
+                    "dob", "doj", "leaving_date", "dl_expiry", "gender", "dl_number",
+                    "is_disabled", "disability_details", "blood_group", "address",
+                    "pan_number", "bank_name", "bank_account_no", "bank_ifsc", "pf_number",
+                )
+                if has_perm(request.user, "view_sensitive_profile") or any(k in request.data for k in profile_keys):
+                    err = _upsert_sensitive_profile(driver, request.data)
+                    if err:
+                        raise ValueError(err)
+
+                if has_salary_payload:
+                    from apps.chauffeur_management.attendance.rulebook import ist_today
+                    from apps.payroll_inputs.services import upsert_effective_salary_package
+                    from apps.payroll_inputs.views import _sync_salary_package_to_mongo
+                    eff = ist_today().replace(day=1)
+                    pkg = upsert_effective_salary_package(driver, eff, salary_updates, request.user)
+                    _sync_salary_package_to_mongo(driver, pkg, request.user.id)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(
+            {
+                "driver": serialize_driver(driver, include_sensitive=has_perm(request.user, "view_sensitive_profile")),
+                "temp_password": raw_pw,
+            },
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class AdminDriverDetailView(APIView):

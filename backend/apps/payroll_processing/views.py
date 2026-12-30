@@ -196,6 +196,18 @@ class PayrollRunVerifyView(APIView):
         if run.status != PayrollRunStatus.COMPUTED:
             return Response({"detail": f"Cannot verify run in status {run.status}."}, status=status.HTTP_409_CONFLICT)
 
+        import calendar
+        from datetime import date
+        from apps.chauffeur_management.attendance.rulebook import ist_today
+
+        yr, mo = run.pay_month // 100, run.pay_month % 100
+        month_end = date(yr, mo, calendar.monthrange(yr, mo)[1])
+        if ist_today() <= month_end:
+            return Response(
+                {"detail": f"Cannot verify payroll for {yr}-{mo:02d} until the month has ended ({month_end.isoformat()})."},
+                status=status.HTTP_409_CONFLICT,
+            )
+
         with transaction.atomic():
             run.status = PayrollRunStatus.VERIFIED
             run.save(update_fields=["status"])

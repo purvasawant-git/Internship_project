@@ -11,6 +11,14 @@ from apps.accounts.rbac import RBACPermission, has_perm
 from apps.chauffeur_management.attendance.models import AttendanceMaster
 from apps.chauffeur_management.attendance.rulebook import REVIEW_FLAG_MASK, ist_today
 from apps.core.scoping import apply_branch_and_category_scope, parse_iso_date, parse_month_param
+from apps.payroll_inputs.services import get_effective_salary_packages_map
+
+
+def _calc_ot_allowance(m: AttendanceMaster, pkg) -> tuple[float, float]:
+    ot_rate = float(pkg.overtime_rate or 0) if pkg else 0.0
+    calc_ot = round(float(m.overtime_hours or 0) * ot_rate, 2)
+    extra_allow = float(m.allowance_amount or 0)
+    return ot_rate, round(extra_allow + calc_ot, 2)
 
 
 def _overtime_queryset(request):
@@ -65,30 +73,41 @@ class AdminOvertimeListView(APIView):
             page_size = 25
 
         total = qs.count()
-        items = qs[(page - 1) * page_size : page * page_size]
+        items = list(qs[(page - 1) * page_size : page * page_size])
+        pkg_by_month: dict[tuple[int, int], dict] = {}
+        for m in items:
+            ym_key = (m.date.year, m.date.month)
+            if ym_key not in pkg_by_month:
+                d_ids = [x.driver_id for x in items if (x.date.year, x.date.month) == ym_key]
+                pkg_by_month[ym_key] = get_effective_salary_packages_map(d_ids, m.date.replace(day=1))
+
+        serialized = []
+        for m in items:
+            pkg = pkg_by_month.get((m.date.year, m.date.month), {}).get(m.driver_id)
+            ot_rate, total_allowance = _calc_ot_allowance(m, pkg)
+            serialized.append({
+                "id": m.id,
+                "driver_id": m.driver_id,
+                "driver_name": m.driver.name,
+                "mobile": m.driver.mobile,
+                "branch_id": m.branch_id,
+                "branch_name": m.branch.name if m.branch_id else None,
+                "ride_category": m.driver.ride_category.name if m.driver.ride_category_id else None,
+                "date": m.date.isoformat(),
+                "status": m.status,
+                "duty_hours_worked": float(m.duty_hours_worked),
+                "overtime_hours": float(m.overtime_hours),
+                "overtime_rate": ot_rate,
+                "allowance_amount": total_allowance,
+            })
+
         return Response({
             "from_date": start_date.isoformat(),
             "to_date": end_date.isoformat(),
             "total": total,
             "page": page,
             "page_size": page_size,
-            "items": [
-                {
-                    "id": m.id,
-                    "driver_id": m.driver_id,
-                    "driver_name": m.driver.name,
-                    "mobile": m.driver.mobile,
-                    "branch_id": m.branch_id,
-                    "branch_name": m.branch.name if m.branch_id else None,
-                    "ride_category": m.driver.ride_category.name if m.driver.ride_category_id else None,
-                    "date": m.date.isoformat(),
-                    "status": m.status,
-                    "duty_hours_worked": float(m.duty_hours_worked),
-                    "overtime_hours": float(m.overtime_hours),
-                    "allowance_amount": float(m.allowance_amount or 0),
-                }
-                for m in items
-            ],
+            "items": serialized,
         })
 
 

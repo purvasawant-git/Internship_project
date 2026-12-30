@@ -6,6 +6,7 @@ import { useToast } from '../components/common/Toast'
 import { getTodayIst } from '../utils/dateUtils'
 import type { BranchItem } from '../types/operations'
 import { PageTopBar } from '../components/common/PageChrome'
+import { YearPicker } from '../components/common/UnifiedCalendars'
 
 interface LeaveTypeOption {
   value: string
@@ -128,11 +129,6 @@ export default function LeaveCalendarPage() {
   const todayIst = useMemo(() => getTodayIst(), [])
   const initialYear = Number(todayIst.slice(0, 4))
   const initialMonth = Number(todayIst.slice(5, 7)) - 1
-
-  const yearOptions = useMemo(
-    () => [initialYear - 2, initialYear - 1, initialYear, initialYear + 1],
-    [initialYear]
-  )
 
   // ── Calendar Navigation State (Defaults to today IST) ──
   const [currentYear, setCurrentYear] = useState<number>(initialYear)
@@ -889,19 +885,9 @@ export default function LeaveCalendarPage() {
             </select>
           </div>
 
-          {/* Year Dropdown */}
+          {/* Yearly Calendar Picker */}
           <div className="w-28">
-            <select
-              value={currentYear}
-              onChange={(e) => setCurrentYear(Number(e.target.value))}
-              className="w-full h-9 px-2.5 text-[13px] rounded-[6px] border border-slate-300 bg-white text-slate-800 font-semibold focus:outline-none focus:ring-1 focus:ring-slate-800 cursor-pointer shadow-2xs"
-            >
-              {yearOptions.map((yr) => (
-                <option key={yr} value={yr}>
-                  {yr}
-                </option>
-              ))}
-            </select>
+            <YearPicker value={currentYear} onChange={setCurrentYear} />
           </div>
         </div>
 
@@ -1391,14 +1377,11 @@ export default function LeaveCalendarPage() {
                   onChange={(e) => setNewLeaveDriverId(e.target.value)}
                   className="w-full h-8 px-2.5 text-xs rounded-lg border border-slate-300 bg-white text-slate-800 focus:outline-none focus:ring-1 focus:ring-rose-600 shadow-2xs"
                 >
-                  {chauffeurs.map((emp) => {
-                    const balance = driverBalances.get(emp.employeeNo)?.closing ?? emp.basePaidLeave
-                    return (
-                      <option key={emp.id} value={String(emp.id)}>
-                        {emp.name} ({emp.mobile || emp.employeeNo}) — Balance: {Math.round(balance)}
-                      </option>
-                    )
-                  })}
+                  {chauffeurs.map((emp) => (
+                    <option key={emp.id} value={String(emp.id)}>
+                      {emp.name} ({emp.mobile || emp.employeeNo})
+                    </option>
+                  ))}
                 </select>
               </div>
 

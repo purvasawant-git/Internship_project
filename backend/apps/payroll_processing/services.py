@@ -276,7 +276,13 @@ def run_monthly_payroll(pay_month: int, branch_id: int | None, payroll_group_id:
 
             paid_rows = [m for m in att_rows if not _is_unresolved(m) and m.flag_resolution != "rejected"]
             present_days = sum(1 for m in paid_rows if m.status in ("present", "overtime"))
-            holiday_days = sum(1 for m in paid_rows if m.status == "holiday")
+            half_day_count = sum(1 for m in paid_rows if m.status == "half_day")
+            paid_offs_count = sum(
+                1 for m in paid_rows if m.status == "holiday" and "off" in (m.note or "").lower()
+            )
+            holiday_days = sum(
+                1 for m in paid_rows if m.status == "holiday" and "off" not in (m.note or "").lower()
+            )
             absent_days = sum(1 for m in att_rows if m.status == "absent")
             leave_rows = leaves_by_driver.get(drv.id, [])
             working_info = compute_working_days_and_leave_summary(
@@ -287,6 +293,28 @@ def run_monthly_payroll(pay_month: int, branch_id: int | None, payroll_group_id:
             )
             working_days = max(0, working_info["working_days"] - len(pending_flagged_days))
             paid_days = Decimal(str(working_days))
+
+            att_dates_set = {m.date for m in att_rows}
+            marked_items = [
+                {
+                    "date": m.date.isoformat(),
+                    "reason": (m.note or m.resolution_reason or "Flagged attendance pending review"),
+                }
+                for m in att_rows
+                if _is_unresolved(m)
+            ]
+            for offset in range(days_in_month):
+                d_cur = month_start + timedelta(days=offset)
+                if d_cur not in att_dates_set:
+                    marked_items.append({
+                        "date": d_cur.isoformat(),
+                        "reason": "Unmarked / No attendance record",
+                    })
+            marked_items.sort(key=lambda x: x["date"])
+
+            sundays_count = sum(
+                1 for offset in range(days_in_month) if (month_start + timedelta(days=offset)).weekday() == 6
+            )
             ot_hours = q2(sum((Decimal(str(m.overtime_hours or 0)) for m in paid_rows if m.status in ("present", "overtime")), Decimal("0.00")))
             att_allowance = q2(sum((Decimal(str(m.allowance_amount or 0)) for m in paid_rows if m.status in ("present", "overtime")), Decimal("0.00")))
 
@@ -316,12 +344,29 @@ def run_monthly_payroll(pay_month: int, branch_id: int | None, payroll_group_id:
                 extra_days > 0 and (drv.branch_id not in offday_allowance_by_branch)
             )
 
+            normal_present_days = max(0, present_days - approved_worked_offdays)
+            ungranted_absent_days = round(
+                float(working_info["unapproved_absent_days"]) + float(working_info["unapproved_half_days"]) * 0.5,
+                2,
+            )
+
             att_snapshot = {
                 "days_in_month": days_in_month,
                 "paid_days": float(paid_days),
                 "present_days": present_days,
+                "normal_present_days": normal_present_days,
+                "worked_offday_count": approved_worked_offdays,
+                "half_day_count": half_day_count,
+                "paid_leave_days": float(working_info["availed_leave_days"]),
+                "granted_absent_days": float(working_info["availed_leave_days"]),
+                "unpaid_leave_days": int(working_info["unapproved_half_days"] // 2),
+                "ungranted_absent_days": ungranted_absent_days,
+                "paid_offs_count": paid_offs_count,
                 "holiday_days": holiday_days,
+                "sundays_count": sundays_count,
                 "absent_days": absent_days,
+                "marked_count": len(marked_items),
+                "marked_items": marked_items,
                 "ot_hours": float(ot_hours),
                 "allowance": float(att_allowance),
                 "extra_days": extra_days,
@@ -368,18 +413,11 @@ def run_monthly_payroll(pay_month: int, branch_id: int | None, payroll_group_id:
                 )
                 continue
 
-            wt = (getattr(pkg_obj, "wage_type", "monthly") or "monthly").lower()
-            if wt == "daily":
-                basic = q2(Decimal(str(pkg_obj.basic)) * paid_days)
-                hra = q2(Decimal(str(pkg_obj.hra)) * paid_days)
-                conv = q2(Decimal(str(pkg_obj.convenience)) * paid_days)
-                other = q2(Decimal(str(pkg_obj.other_allowance)) * paid_days)
-            else:
-                ratio = (paid_days / Decimal(days_in_month)) if days_in_month > 0 else Decimal("1")
-                basic = q2(Decimal(str(pkg_obj.basic)) * ratio)
-                hra = q2(Decimal(str(pkg_obj.hra)) * ratio)
-                conv = q2(Decimal(str(pkg_obj.convenience)) * ratio)
-                other = q2(Decimal(str(pkg_obj.other_allowance)) * ratio)
+            ratio = (paid_days / Decimal(days_in_month)) if days_in_month > 0 else Decimal("1")
+            basic = q2(Decimal(str(pkg_obj.basic)) * ratio)
+            hra = q2(Decimal(str(pkg_obj.hra)) * ratio)
+            conv = q2(Decimal(str(pkg_obj.convenience)) * ratio)
+            other = q2(Decimal(str(pkg_obj.other_allowance)) * ratio)
             days_pay = q2(basic + hra + conv + other)
 
             ot_rate = Decimal(str(pkg_obj.overtime_rate or "0"))
@@ -387,7 +425,6 @@ def run_monthly_payroll(pay_month: int, branch_id: int | None, payroll_group_id:
 
             pkg_snapshot = {
                 "source": "postgresql",
-                "wage_type": wt,
                 "components": {
                     "earnings": {
                         "basic": float(pkg_obj.basic),
@@ -412,7 +449,7 @@ def run_monthly_payroll(pay_month: int, branch_id: int | None, payroll_group_id:
                 + Decimal(str(pkg_obj.convenience))
                 + Decimal(str(pkg_obj.other_allowance))
             )
-            one_day_pay = q2(pkg_total) if wt == "daily" else (q2(pkg_total / Decimal(days_in_month)) if days_in_month > 0 else Decimal("0.00"))
+            one_day_pay = q2(pkg_total / Decimal(days_in_month)) if days_in_month > 0 else Decimal("0.00")
             extra_days_amount = q2(Decimal(extra_days) * one_day_pay) if extra_days > 0 else Decimal("0.00")
             branch_offday_rate = offday_allowance_by_branch.get(drv.branch_id) if drv.branch_id is not None else None
             offday_allowance = (
@@ -447,7 +484,6 @@ def run_monthly_payroll(pay_month: int, branch_id: int | None, payroll_group_id:
                 month_end=month_end,
                 att_rows=att_rows,
                 leave_rows=leave_rows,
-                wage_type=getattr(pkg_obj, "wage_type", "monthly") or "monthly",
                 basic=Decimal(str(pkg_obj.basic)),
                 hra=Decimal(str(pkg_obj.hra)),
                 convenience=Decimal(str(pkg_obj.convenience)),
@@ -464,7 +500,7 @@ def run_monthly_payroll(pay_month: int, branch_id: int | None, payroll_group_id:
                 )
             else:
                 already_covered = bool(prof and prof.esic_active_until == cycle_end_ym and prof.esic_is_eligible)
-            if not already_covered and (getattr(pkg_obj, "wage_type", "monthly") or "monthly") == "monthly":
+            if not already_covered:
                 # Monthly worker: check cycle-start (or joining-month) full monthly salary if not yet evaluated
                 cm = driver_check_month.get(drv.id, cycle_start)
                 check_pkg = check_pkg_by_month.get(cm, {}).get(drv.id) or pkg_obj

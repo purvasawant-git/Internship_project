@@ -55,12 +55,12 @@ export interface PtUiSlab {
   min: string
   max: string
   amt: string
+  extraAmt: string
 }
 
 export interface PtUiCategory {
   id: string
   label: 'Male' | 'Female' | 'Disabled'
-  extraAmount: string
   slabs: PtUiSlab[]
 }
 
@@ -77,11 +77,10 @@ const DEFAULT_PT_UI: PtUiConfig = {
     {
       id: 'male',
       label: 'Male',
-      extraAmount: '300',
       slabs: [
-        { min: '0', max: '7500', amt: '0' },
-        { min: '7501', max: '10000', amt: '175' },
-        { min: '10001', max: '', amt: '200' },
+        { min: '0', max: '7500', amt: '0', extraAmt: '' },
+        { min: '7501', max: '10000', amt: '175', extraAmt: '' },
+        { min: '10001', max: '', amt: '200', extraAmt: '300' },
       ],
     },
   ],
@@ -139,19 +138,16 @@ export default function PayrollInputsIncomeTaxPage() {
       if (!grouped.has(label)) grouped.set(label, [])
       grouped.get(label)!.push(s)
     }
-    const categories: PtUiCategory[] = Array.from(grouped.entries()).map(([label, list]) => {
-      const febEntry = [...list].reverse().find((x) => x.feb_amount_inr !== null && x.feb_amount_inr !== undefined)
-      return {
-        id: label.toLowerCase(),
-        label,
-        extraAmount: febEntry ? String(febEntry.feb_amount_inr) : '300',
-        slabs: list.map((x) => ({
-          min: String(x.min_inr ?? 0),
-          max: x.max_inr !== null && x.max_inr !== undefined ? String(x.max_inr) : '',
-          amt: String(x.amount_inr ?? 0),
-        })),
-      }
-    })
+    const categories: PtUiCategory[] = Array.from(grouped.entries()).map(([label, list]) => ({
+      id: label.toLowerCase(),
+      label,
+      slabs: list.map((x) => ({
+        min: String(x.min_inr ?? 0),
+        max: x.max_inr !== null && x.max_inr !== undefined ? String(x.max_inr) : '',
+        amt: String(x.amount_inr ?? 0),
+        extraAmt: x.feb_amount_inr !== null && x.feb_amount_inr !== undefined ? String(x.feb_amount_inr) : '',
+      })),
+    }))
     return { frequency, extraMonth, categories }
   }
 
@@ -160,20 +156,19 @@ export default function PayrollInputsIncomeTaxPage() {
     const pt_slabs: PtSlabRow[] = []
     for (const cat of nextUi.categories) {
       const g = cat.label.toLowerCase() as PtSlabGender
-      const extraNum =
-        nextUi.extraMonth !== 'None' && cat.extraAmount !== '' && !Number.isNaN(Number(cat.extraAmount))
-          ? Number(cat.extraAmount)
-          : null
-      cat.slabs.forEach((s, idx) => {
-        const isLast = idx === cat.slabs.length - 1
+      for (const s of cat.slabs) {
+        const extraVal =
+          nextUi.extraMonth !== 'None' && s.extraAmt.trim() !== '' && !Number.isNaN(Number(s.extraAmt))
+            ? Number(s.extraAmt)
+            : null
         pt_slabs.push({
           min_inr: Number(s.min || 0),
           max_inr: s.max.trim() === '' ? null : Number(s.max),
           amount_inr: Number(s.amt || 0),
-          feb_amount_inr: isLast ? extraNum : null,
+          feb_amount_inr: extraVal,
           gender: g,
         })
-      })
+      }
     }
     saveRowUpdate(row, {
       pt: { frequency: nextUi.frequency, extra_month: nextUi.extraMonth },
@@ -866,7 +861,7 @@ export default function PayrollInputsIncomeTaxPage() {
                                     cIdx > 0 ? 'pl-4 border-l border-slate-200' : ''
                                   }`}
                                 >
-                                  {/* Category header: Category | Extra ₹ | × */}
+                                  {/* Category header: Category | × */}
                                   <div className="flex items-center justify-between gap-2 text-[12px]">
                                     <div className="flex items-center gap-1.5">
                                       <span className="text-slate-600">Category</span>
@@ -889,21 +884,6 @@ export default function PayrollInputsIncomeTaxPage() {
                                         <option value="Female">Female</option>
                                         <option value="Disabled">Disabled</option>
                                       </select>
-                                      <span className="text-slate-600 ml-1">Extra ₹</span>
-                                      <input
-                                        type="number"
-                                        disabled={!canEdit || ptUi.extraMonth === 'None'}
-                                        value={cat.extraAmount}
-                                        onChange={(e) =>
-                                          updatePtUi(row, (prev) => ({
-                                            ...prev,
-                                            categories: prev.categories.map((c) =>
-                                              c.id === cat.id ? { ...c, extraAmount: e.target.value } : c
-                                            ),
-                                          }))
-                                        }
-                                        className="w-16 h-8 px-2 border border-slate-300 rounded-[6px] text-[12px] text-slate-800 disabled:bg-slate-100"
-                                      />
                                     </div>
                                     {canEdit && ptUi.categories.length > 1 && (
                                       <button
@@ -922,10 +902,11 @@ export default function PayrollInputsIncomeTaxPage() {
                                     )}
                                   </div>
 
-                                  {/* Sub-headers: Range | Amt */}
-                                  <div className="grid grid-cols-[1fr_64px_20px] gap-1.5 text-[11px] font-medium text-slate-500 text-center">
+                                  {/* Sub-headers: Range | Amt | Extra ₹ */}
+                                  <div className="grid grid-cols-[1fr_64px_64px_20px] gap-1.5 text-[11px] font-medium text-slate-500 text-center">
                                     <span>Range</span>
                                     <span>Amt</span>
+                                    <span>Extra ₹</span>
                                     <span />
                                   </div>
 
@@ -934,7 +915,7 @@ export default function PayrollInputsIncomeTaxPage() {
                                     {cat.slabs.map((slab, sIdx) => (
                                       <div
                                         key={sIdx}
-                                        className="grid grid-cols-[1fr_64px_20px] gap-1.5 items-center"
+                                        className="grid grid-cols-[1fr_64px_64px_20px] gap-1.5 items-center"
                                       >
                                         <div className="flex items-center gap-1">
                                           <input
@@ -1003,6 +984,28 @@ export default function PayrollInputsIncomeTaxPage() {
                                           }
                                           className="w-16 h-8 px-2 border border-slate-300 rounded-[6px] bg-white text-[12px] text-slate-800 disabled:bg-slate-100"
                                         />
+                                        <input
+                                          type="number"
+                                          placeholder="-"
+                                          disabled={!canEdit || ptUi.extraMonth === 'None'}
+                                          value={slab.extraAmt}
+                                          onChange={(e) =>
+                                            updatePtUi(row, (prev) => ({
+                                              ...prev,
+                                              categories: prev.categories.map((c) =>
+                                                c.id === cat.id
+                                                  ? {
+                                                      ...c,
+                                                      slabs: c.slabs.map((s, i) =>
+                                                        i === sIdx ? { ...s, extraAmt: e.target.value } : s
+                                                      ),
+                                                    }
+                                                  : c
+                                              ),
+                                            }))
+                                          }
+                                          className="w-16 h-8 px-2 border border-slate-300 rounded-[6px] bg-white text-[12px] text-slate-800 disabled:bg-slate-100"
+                                        />
                                         {canEdit ? (
                                           <button
                                             type="button"
@@ -1044,7 +1047,7 @@ export default function PayrollInputsIncomeTaxPage() {
                                                 Number.isFinite(prevMax) && prevMax >= 0 ? String(prevMax + 1) : '0'
                                               return {
                                                 ...c,
-                                                slabs: [...c.slabs, { min: nextMin, max: '', amt: '200' }],
+                                                slabs: [...c.slabs, { min: nextMin, max: '', amt: '200', extraAmt: '' }],
                                               }
                                             }),
                                           }))
@@ -1053,25 +1056,34 @@ export default function PayrollInputsIncomeTaxPage() {
                                       >
                                         + Add slab
                                       </button>
-                                      {cIdx === ptUi.categories.length - 1 && (
+                                      {cIdx === ptUi.categories.length - 1 && ptUi.categories.length < 3 && (
                                         <button
                                           type="button"
                                           onClick={() =>
-                                            updatePtUi(row, (prev) => ({
-                                              ...prev,
-                                              categories: [
-                                                ...prev.categories,
-                                                {
-                                                  id: `cat-${Date.now()}`,
-                                                  label: 'Female',
-                                                  extraAmount: '300',
-                                                  slabs: [
-                                                    { min: '0', max: '25000', amt: '0' },
-                                                    { min: '25001', max: '', amt: '200' },
-                                                  ],
-                                                },
-                                              ],
-                                            }))
+                                            updatePtUi(row, (prev) => {
+                                              const used = new Set(prev.categories.map((c) => c.label))
+                                              const nextLabel = (['Male', 'Female', 'Disabled'] as const).find(
+                                                (l) => !used.has(l)
+                                              )
+                                              if (!nextLabel) return prev
+                                              return {
+                                                ...prev,
+                                                categories: [
+                                                  ...prev.categories,
+                                                  {
+                                                    id: nextLabel.toLowerCase(),
+                                                    label: nextLabel,
+                                                    slabs:
+                                                      nextLabel === 'Female'
+                                                        ? [
+                                                            { min: '0', max: '25000', amt: '0', extraAmt: '' },
+                                                            { min: '25001', max: '', amt: '200', extraAmt: '300' },
+                                                          ]
+                                                        : [{ min: '0', max: '', amt: '0', extraAmt: '' }],
+                                                  },
+                                                ],
+                                              }
+                                            })
                                           }
                                           className="font-medium text-blue-600 hover:underline cursor-pointer"
                                         >

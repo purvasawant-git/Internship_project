@@ -117,8 +117,8 @@ export default function AttendancePage() {
       else next.set('status', updates.status)
     }
     if (updates.search !== undefined) {
-      if (!updates.search.trim()) next.delete('search')
-      else next.set('search', updates.search.trim())
+      if (!updates.search) next.delete('search')
+      else next.set('search', updates.search)
     }
     if (updates.page !== undefined) next.set('page', String(updates.page))
     if (updates.limit !== undefined) next.set('limit', String(updates.limit))
@@ -196,7 +196,7 @@ export default function AttendancePage() {
     const payloadItems = Array.from(pendingUpdates.values())
 
     try {
-      await apiClient.put('/v1/admin/attendance/days', { items: payloadItems })
+      await apiClient.put('/v1/admin/attendance/days', { updates: payloadItems })
       setPendingUpdates(new Map())
       rollbackSnapshotsRef.current.clear()
       showToast(`Successfully saved ${payloadItems.length} attendance change(s) to database`, 'success')

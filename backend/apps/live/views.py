@@ -95,14 +95,18 @@ class LiveDriversView(APIView):
 
         latest_ping_by_driver: dict[int, dict] = {}
         if driver_ids:
-            col = get_mongo_db()["driver_location_history"]
-            pipeline = [
-                {"$match": {"driver_id": {"$in": driver_ids}}},
-                {"$sort": {"ts": -1}},
-                {"$group": {"_id": "$driver_id", "latest": {"$first": "$$ROOT"}}},
-            ]
-            for row in col.aggregate(pipeline):
-                latest_ping_by_driver[row["_id"]] = row["latest"]
+            try:
+                col = get_mongo_db()["driver_location_history"]
+                pipeline = [
+                    {"$match": {"driver_id": {"$in": driver_ids}}},
+                    {"$sort": {"ts": -1}},
+                    {"$group": {"_id": "$driver_id", "latest": {"$first": "$$ROOT"}}},
+                ]
+                for row in col.aggregate(pipeline):
+                    latest_ping_by_driver[row["_id"]] = row["latest"]
+            except Exception as exc:
+                import logging
+                logging.getLogger(__name__).warning("Mongo live ping lookup failed: %s", exc)
 
         items = []
         for d in drivers:

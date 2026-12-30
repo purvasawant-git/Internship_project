@@ -24,11 +24,11 @@ export function useScopedBranchesAndCategories() {
     async function load() {
       try {
         const [branchRes, catRes] = await Promise.all([
-          apiClient.get<BranchItem[]>('/v1/admin/branches'),
+          apiClient.get<BranchItem[]>('/v1/admin/branches?is_active=true'),
           apiClient.get<ScopedCategoryItem[] | { items: ScopedCategoryItem[] }>('/v1/admin/categories'),
         ])
         if (!active) return
-        const bList = Array.isArray(branchRes.data) ? branchRes.data : []
+        const bList = (Array.isArray(branchRes.data) ? branchRes.data : []).filter((b: any) => b.is_active !== false)
         const rawCats = Array.isArray(catRes.data) ? catRes.data : catRes.data?.items || []
         const cList = rawCats.filter((c) => c.is_active !== false)
 

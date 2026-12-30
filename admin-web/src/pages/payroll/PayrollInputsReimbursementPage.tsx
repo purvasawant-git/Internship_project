@@ -7,6 +7,7 @@ import { useToast } from '../../components/common/Toast'
 import { PageHelpBanner } from '../../components/common/PageHelpBanner'
 import { PageTopBar, PageFilterBar } from '../../components/common/PageChrome'
 import { Modal } from '../../components/common/Modal'
+import { SearchableDriverSelect } from '../../components/common/SearchableDriverSelect'
 import { DatePicker, MonthPicker } from '../../components/common/UnifiedCalendars'
 import { getTodayIst } from '../../utils/dateUtils'
 
@@ -32,6 +33,8 @@ export interface ReimbursementRecord {
   claimedAmount: number
   approvedAmount: number
   payoutPayMonth: number
+  hasReceipt: boolean
+  receiptObjectKey: string
   status: 'PENDING' | 'APPROVED' | 'PAID' | 'REJECTED'
 }
 
@@ -42,6 +45,7 @@ interface DriverOption {
 }
 
 function formatYm(ym: number): string {
+  if (!ym || Number.isNaN(ym)) return '—'
   const y = Math.floor(ym / 100)
   const m = ym % 100
   return `${y}-${String(m).padStart(2, '0')}`
@@ -63,6 +67,8 @@ function mapApiClaim(c: any): ReimbursementRecord {
     claimedAmount: Number(c.claimed_amount ?? 0),
     approvedAmount: Number(c.approved_amount ?? c.claimed_amount ?? 0),
     payoutPayMonth: Number(c.payout_pay_month),
+    hasReceipt: Boolean(c.has_receipt || c.receipt_object_key),
+    receiptObjectKey: String(c.receipt_object_key || ''),
     status: (String(c.status).toUpperCase() as ReimbursementRecord['status']) || 'APPROVED',
   }
 }
@@ -92,6 +98,11 @@ export default function PayrollInputsReimbursementPage() {
 
   const [showModal, setShowModal] = useState(false)
   const [editingId, setEditingId] = useState<number | null>(null)
+  const [receiptPreview, setReceiptPreview] = useState<{
+    claimCode: string
+    url: string
+    contentType: string
+  } | null>(null)
   const [form, setForm] = useState({
     driverId: '',
     expenseType: 'TOLL',
@@ -201,6 +212,40 @@ export default function PayrollInputsReimbursementPage() {
     }
   }
 
+  const handleQuickStatus = async (r: ReimbursementRecord, nextStatus: 'APPROVED' | 'REJECTED') => {
+    try {
+      const res = await apiClient.patch(`/v1/admin/payroll/reimbursements/${r.id}`, {
+        status: nextStatus,
+        approved_amount: nextStatus === 'APPROVED' ? (r.approvedAmount || r.claimedAmount) : 0,
+      })
+      const updated = mapApiClaim(res.data)
+      setRecords((prev) => prev.map((x) => (x.id === r.id ? updated : x)))
+      showToast(`${updated.claimCode} marked ${nextStatus}`, 'success')
+    } catch (err: any) {
+      showToast(err?.response?.data?.detail || 'Failed to update claim status', 'error')
+    }
+  }
+
+  const handleViewReceipt = async (r: ReimbursementRecord) => {
+    try {
+      const res = await apiClient.get(`/v1/admin/payroll/reimbursements/${r.id}/receipt`, {
+        responseType: 'blob',
+      })
+      const contentType = String(res.headers['content-type'] || 'application/octet-stream')
+      const url = window.URL.createObjectURL(new Blob([res.data], { type: contentType }))
+      setReceiptPreview({ claimCode: r.claimCode, url, contentType })
+    } catch (err: any) {
+      showToast(err?.response?.data?.detail || 'Receipt file not available', 'error')
+    }
+  }
+
+  const closeReceiptPreview = () => {
+    if (receiptPreview?.url) {
+      window.URL.revokeObjectURL(receiptPreview.url)
+    }
+    setReceiptPreview(null)
+  }
+
   const filteredList = useMemo(() => {
     const q = search.trim().toLowerCase()
     return records.filter((r) => {
@@ -277,7 +322,7 @@ export default function PayrollInputsReimbursementPage() {
                 <th className="py-3 px-4 text-right w-28 border-r border-slate-300/80">Approved</th>
                 <th className="py-3 px-4 w-28 border-r border-slate-300/80">Payout</th>
                 <th className="py-3 px-4 text-center w-28 border-r border-slate-300/80">Status</th>
-                {canEdit && <th className="py-3 px-4 text-center w-28">Actions</th>}
+                <th className="py-3 px-4 text-center w-72">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 text-[13px] text-slate-800">
@@ -333,30 +378,58 @@ export default function PayrollInputsReimbursementPage() {
                         {r.status}
                       </span>
                     </td>
-                    {canEdit && (
-                      <td className="py-2.5 px-4 text-center">
-                        {r.status !== 'PAID' ? (
-                          <div className="inline-flex items-center gap-2">
+                    <td className="py-2.5 px-4 text-center">
+                      <div className="inline-flex flex-wrap items-center justify-center gap-1.5">
+                        {r.hasReceipt && (
+                          <button
+                            type="button"
+                            onClick={() => void handleViewReceipt(r)}
+                            className="px-2.5 py-1 text-[12px] font-semibold rounded-[6px] bg-sky-50 text-sky-700 border border-sky-200 hover:bg-sky-100 cursor-pointer"
+                          >
+                            Receipt
+                          </button>
+                        )}
+                        {canEdit && r.status !== 'PAID' && (
+                          <>
+                            {(r.status === 'PENDING' || r.status === 'REJECTED') && (
+                              <button
+                                type="button"
+                                onClick={() => void handleQuickStatus(r, 'APPROVED')}
+                                className="px-2.5 py-1 text-[12px] font-semibold rounded-[6px] bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer"
+                              >
+                                Approve
+                              </button>
+                            )}
+                            {r.status === 'PENDING' && (
+                              <button
+                                type="button"
+                                onClick={() => void handleQuickStatus(r, 'REJECTED')}
+                                className="px-2.5 py-1 text-[12px] font-semibold rounded-[6px] bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100 cursor-pointer"
+                              >
+                                Reject
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => handleOpenEditModal(r)}
-                              className="text-slate-600 hover:text-slate-900 text-[12px] font-medium cursor-pointer"
+                              className="px-2.5 py-1 text-[12px] font-semibold rounded-[6px] bg-slate-100 text-slate-700 border border-slate-300 hover:bg-slate-200 cursor-pointer"
                             >
                               Edit
                             </button>
                             <button
                               type="button"
                               onClick={() => void handleDelete(r)}
-                              className="text-rose-600 hover:text-rose-800 text-[12px] font-medium cursor-pointer"
+                              className="px-2.5 py-1 text-[12px] font-semibold rounded-[6px] bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 cursor-pointer"
                             >
                               Delete
                             </button>
-                          </div>
-                        ) : (
+                          </>
+                        )}
+                        {r.status === 'PAID' && !r.hasReceipt && (
                           <span className="text-[11px] text-slate-400">Paid</span>
                         )}
-                      </td>
-                    )}
+                      </div>
+                    </td>
                   </tr>
                 ))
               )}
@@ -375,17 +448,13 @@ export default function PayrollInputsReimbursementPage() {
             {!editingId && (
               <div>
                 <label className="block text-[12px] font-medium text-slate-700 mb-1">Driver</label>
-                <select
+                <SearchableDriverSelect
+                  drivers={driverOptions}
                   value={form.driverId}
-                  onChange={(e) => setForm((p) => ({ ...p, driverId: e.target.value }))}
-                  className="w-full h-9 px-3 border border-slate-300 rounded-[6px] text-[13px]"
-                >
-                  {driverOptions.map((d) => (
-                    <option key={d.driver_id} value={d.driver_id}>
-                      {d.emp_code} — {d.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(id) => setForm((p) => ({ ...p, driverId: id }))}
+                  placeholder="Type driver name or initials..."
+                  required
+                />
               </div>
             )}
             <div className="grid grid-cols-2 gap-3">
@@ -476,6 +545,45 @@ export default function PayrollInputsReimbursementPage() {
               </button>
             </div>
           </form>
+        </Modal>
+      )}
+      {receiptPreview && (
+        <Modal
+          isOpen={Boolean(receiptPreview)}
+          onClose={closeReceiptPreview}
+          title={`Receipt — ${receiptPreview.claimCode}`}
+        >
+          <div className="space-y-3">
+            {receiptPreview.contentType.includes('pdf') ? (
+              <iframe
+                src={receiptPreview.url}
+                title={receiptPreview.claimCode}
+                className="w-full h-[65vh] border border-slate-200 rounded-[6px]"
+              />
+            ) : (
+              <img
+                src={receiptPreview.url}
+                alt={`Receipt for ${receiptPreview.claimCode}`}
+                className="max-h-[65vh] w-full object-contain rounded-[6px] border border-slate-200 bg-slate-50"
+              />
+            )}
+            <div className="flex justify-end gap-2">
+              <a
+                href={receiptPreview.url}
+                download={`${receiptPreview.claimCode}_receipt`}
+                className="h-9 px-3.5 inline-flex items-center text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-[6px] hover:bg-slate-50"
+              >
+                Download
+              </a>
+              <button
+                type="button"
+                onClick={closeReceiptPreview}
+                className="h-9 px-4 text-[13px] font-semibold text-white bg-[#e11d48] hover:bg-[#be123c] rounded-[6px] cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
         </Modal>
       )}
     </div>

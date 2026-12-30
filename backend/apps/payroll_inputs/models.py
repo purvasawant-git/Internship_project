@@ -275,11 +275,6 @@ class DriverSalaryPackage(models.Model):
     )
     effective_from = models.DateField(default=date(2025, 1, 1), db_index=True)
     effective_to = models.DateField(null=True, blank=True, db_index=True)
-    wage_type = models.CharField(
-        max_length=10,
-        choices=[("monthly", "Monthly"), ("daily", "Daily")],
-        default="monthly",
-    )
     basic = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("12000.00"))
     hra = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("2500.00"))
     convenience = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("1600.00"))

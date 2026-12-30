@@ -6,7 +6,7 @@ import { getTodayIst } from '../utils/dateUtils'
 import { useScopedBranchesAndCategories } from '../hooks/useScopedBranchesAndCategories'
 import { PageHelpBanner } from '../components/common/PageHelpBanner'
 import { PageTopBar } from '../components/common/PageChrome'
-import { DatePicker } from '../components/common/UnifiedCalendars'
+import { DatePicker, YearPicker } from '../components/common/UnifiedCalendars'
 
 export interface HolidayItem {
   id: number
@@ -27,13 +27,6 @@ interface PendingHolidayItem {
   dateStr: string
   formattedDate: string
 }
-
-const PERIOD_OPTIONS = [
-  'Jan 2024 - Dec 2024',
-  'Jan 2025 - Dec 2025',
-  'Jan 2026 - Dec 2026',
-  'Jan 2027 - Dec 2027',
-]
 
 const DAYS_OF_WEEK = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 
@@ -72,7 +65,6 @@ export default function HolidayListPage() {
     isBranchLocked,
   } = useScopedBranchesAndCategories()
   const [holidays, setHolidays] = useState<HolidayItem[]>([])
-  const [selectedPeriod, setSelectedPeriod] = useState<string>(`Jan ${initialYear} - Dec ${initialYear}`)
   const [selectedCategory, setSelectedCategory] = useState<string>('All Categories')
   const [searchQuery, setSearchQuery] = useState<string>('')
   const [viewScope, setViewScope] = useState<'year' | 'month'>('year')
@@ -175,16 +167,6 @@ export default function HolidayListPage() {
       setSelectedCategory('All Categories')
     }
   }, [categoryOptions, selectedCategory])
-
-  // Sync year when Period changes
-  const handlePeriodChange = (val: string) => {
-    setSelectedPeriod(val)
-    const match = val.match(/\d{4}/g)
-    if (match && match[0]) {
-      const yr = parseInt(match[0], 10)
-      setCurrentYear(yr)
-    }
-  }
 
   // Month Names
   const monthNames = [
@@ -573,19 +555,9 @@ export default function HolidayListPage() {
       {/* ── 2. Top Filter Bar: Period, Branches, Add Holidays ── */}
       <div className="px-4 sm:px-6 py-3 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
-          {/* Period Dropdown */}
-          <div className="relative">
-            <select
-              value={selectedPeriod}
-              onChange={(e) => handlePeriodChange(e.target.value)}
-              className="h-9 pl-3 pr-8 text-[13px] rounded-[6px] border border-slate-300 bg-white text-slate-800 font-medium focus:outline-none focus:ring-1 focus:ring-slate-800 cursor-pointer shadow-2xs"
-            >
-              {PERIOD_OPTIONS.map((p) => (
-                <option key={p} value={p}>
-                  {p}
-                </option>
-              ))}
-            </select>
+          {/* Yearly Calendar Picker */}
+          <div className="w-32">
+            <YearPicker value={currentYear} onChange={setCurrentYear} />
           </div>
 
           {/* Branch Dropdown */}

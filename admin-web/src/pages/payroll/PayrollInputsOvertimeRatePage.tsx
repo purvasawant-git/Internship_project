@@ -31,6 +31,7 @@ function formatTenureFromIso(doj: string | null): string {
   const start = new Date(parts[0], parts[1] - 1, parts[2])
   const now = new Date()
   let months = (now.getFullYear() - start.getFullYear()) * 12 + (now.getMonth() - start.getMonth())
+  if (now.getDate() < start.getDate()) months -= 1
   if (months < 0) months = 0
   const yrs = Math.floor(months / 12)
   const mos = months % 12

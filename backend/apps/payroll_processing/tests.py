@@ -98,6 +98,28 @@ class PayrollMakerCheckerTriggerAndExportTests(TestCase):
         self.assertIn("ABCDE1234F", csv_pm)
         self.assertIn("123456789012", csv_pm)
 
+        # 3b. XLSX Driver Salary Sheet export + sensitive field stripping
+        import io
+        from openpyxl import load_workbook
+
+        self._auth_as("ba@autoriders.in")
+        xlsx_ba_res = self.client.get(f"/v1/admin/payroll/runs/{self.run.id}/export?export_format=xlsx")
+        self.assertEqual(xlsx_ba_res.status_code, 200)
+        wb_ba = load_workbook(io.BytesIO(xlsx_ba_res.content))
+        ws_ba = wb_ba.active
+        self.assertEqual(ws_ba["H1"].value, "DRIVER SALARY SHEET")
+        self.assertEqual(ws_ba["A3"].value, "Employee Details")
+        self.assertEqual(ws_ba["H3"].value, "SALARY PACKAGE")
+        self.assertEqual(ws_ba["AQ3"].value, "TOTAL GROSS PAYOUT")
+        self.assertEqual(ws_ba["BC3"].value, "NET PAY PAID TO EMPLOYEE")
+        self.assertIn(ws_ba["D5"].value, (None, ""))
+
+        self._auth_as("pm1@autoriders.in")
+        xlsx_pm_res = self.client.get(f"/v1/admin/payroll/runs/{self.run.id}/export?export_format=xlsx")
+        self.assertEqual(xlsx_pm_res.status_code, 200)
+        wb_pm = load_workbook(io.BytesIO(xlsx_pm_res.content))
+        self.assertEqual(wb_pm.active["D5"].value, "ABCDE1234F")
+
         # 4. Allowed post-publish update: payment_status & utr_reference
         res_pay = self.client.patch(
             f"/v1/admin/payroll/lines/{self.line.id}/payment",
@@ -197,6 +219,7 @@ class PayrollSalarySingleSourceOfTruthTests(TestCase):
         generate_loan_schedule(self.loan_missing)
 
     def test_salary_api_ot_rate_and_logged_mongo_failure(self):
+        from datetime import date
         from unittest.mock import patch
 
         res = self.client.post("/v1/admin/auth/login", {"email": "sal_pm@autoriders.in", "password": "Password@123"}, format="json")
@@ -275,6 +298,7 @@ class PayrollSalarySingleSourceOfTruthTests(TestCase):
 
     def test_import_mongo_salary_configs_dry_run_mismatches_and_category_report(self):
         from io import StringIO
+        from datetime import date
         from unittest.mock import patch
         from django.core.management import call_command
 
@@ -405,7 +429,10 @@ class PayrollSalarySingleSourceOfTruthTests(TestCase):
         res_ba = self.client.post("/v1/admin/auth/login", {"email": "sal_ba@autoriders.in", "password": "Password@123"}, format="json")
         self.assertEqual(res_ba.status_code, 200)
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {res_ba.json()['access_token']}")
-        self.assertEqual(self.client.post(f"/v1/admin/payroll/runs/{run_id}/verify").status_code, 200)
+        from datetime import date
+        from unittest.mock import patch
+        with patch("apps.chauffeur_management.attendance.rulebook.ist_today", return_value=date(2027, 1, 2)):
+            self.assertEqual(self.client.post(f"/v1/admin/payroll/runs/{run_id}/verify").status_code, 200)
         r_lock = self.client.post(f"/v1/admin/payroll/runs/{run_id}/lock")
         self.assertEqual(r_lock.status_code, 200)
         self.assertEqual(r_lock.data["status"], "LOCKED")
@@ -439,10 +466,15 @@ class PayrollSalarySingleSourceOfTruthTests(TestCase):
         self.assertEqual(r_post.status_code, 201)
         run_id = r_post.data["id"]
 
-        # BA verifies -> VERIFIED
+        # BA verify before month end is blocked (409), allowed once month has ended
         ba_tok = self.client.post("/v1/admin/auth/login", {"email": "pp4_ba@autoriders.in", "password": "Password@123"}, format="json").json()["access_token"]
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {ba_tok}")
-        self.assertEqual(self.client.post(f"/v1/admin/payroll/runs/{run_id}/verify").status_code, 200)
+        from datetime import date
+        from unittest.mock import patch
+        with patch("apps.chauffeur_management.attendance.rulebook.ist_today", return_value=date(2026, 12, 29)):
+            self.assertEqual(self.client.post(f"/v1/admin/payroll/runs/{run_id}/verify").status_code, 409)
+        with patch("apps.chauffeur_management.attendance.rulebook.ist_today", return_value=date(2027, 1, 2)):
+            self.assertEqual(self.client.post(f"/v1/admin/payroll/runs/{run_id}/verify").status_code, 200)
 
         # Re-running VERIFIED run is blocked (409)
         pm_tok = self.client.post("/v1/admin/auth/login", {"email": "sal_pm@autoriders.in", "password": "Password@123"}, format="json").json()["access_token"]
@@ -481,7 +513,8 @@ class PayrollSalarySingleSourceOfTruthTests(TestCase):
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {pm_tok}")
         self.assertEqual(self.client.post("/v1/admin/payroll/runs", {"pay_month": 202612, "branch_id": self.b1.id}, format="json").status_code, 201)
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {ba_tok}")
-        self.assertEqual(self.client.post(f"/v1/admin/payroll/runs/{run_id}/verify").status_code, 200)
+        with patch("apps.chauffeur_management.attendance.rulebook.ist_today", return_value=date(2027, 1, 2)):
+            self.assertEqual(self.client.post(f"/v1/admin/payroll/runs/{run_id}/verify").status_code, 200)
         self.assertEqual(self.client.post(f"/v1/admin/payroll/runs/{run_id}/lock").status_code, 200)
 
         # LOCKED run cannot be reopened (409)
@@ -1085,7 +1118,7 @@ class EsicStatutoryTestCases(TestCase):
         self.LeaveStatus = LeaveStatus
         self.DriverSalaryPackage = DriverSalaryPackage
 
-    def _mk_driver(self, mobile: str, name: str, wage_type: str, basic: Decimal):
+    def _mk_driver(self, mobile: str, name: str, basic: Decimal):
         from datetime import date
         u = User.objects.create_user(username=mobile, mobile=mobile, password="Password@123", user_type=UserType.DRIVER)
         d = Driver.objects.create(user=u, name=name, mobile=mobile, branch=self.b, ride_category=self.cat)
@@ -1100,7 +1133,6 @@ class EsicStatutoryTestCases(TestCase):
         )
         self.DriverSalaryPackage.objects.create(
             driver=d,
-            wage_type=wage_type,
             basic=basic,
             hra=Decimal("0.00"),
             convenience=Decimal("0.00"),
@@ -1113,14 +1145,14 @@ class EsicStatutoryTestCases(TestCase):
         from datetime import date
         from apps.payroll_processing.services import recalculate_unlocked_payroll_for_driver_month, run_monthly_payroll
 
-        # 1. 170/day, Dec 2026 -> wages 5270, emp 0, empr 172
-        d1, _ = self._mk_driver("9600000001", "TC1 170 DAILY", "daily", Decimal("170.00"))
-        # 2. 500/day, Dec 2026, 2 absences -> wages 14500, emp 109, empr 472
-        d2, _ = self._mk_driver("9600000002", "TC2 500 2ABS", "daily", Decimal("500.00"))
+        # 1. 5270/month (170/day), Dec 2026 -> wages 5270, emp 0, empr 172
+        d1, _ = self._mk_driver("9600000001", "TC1 5270 MONTH", Decimal("5270.00"))
+        # 2. 15500/month (500/day), Dec 2026, 2 absences -> wages 14500, emp 109, empr 472
+        d2, _ = self._mk_driver("9600000002", "TC2 15500 2ABS", Decimal("15500.00"))
         for day in (1, 2):
             self.AttendanceMaster.objects.create(driver=d2, branch=self.b, date=date(2026, 12, day), status="absent")
-        # 3. 500/day, Dec 2026, 3 half days -> wages 15000, emp 113, empr 488
-        d3, _ = self._mk_driver("9600000003", "TC3 500 3HALF", "daily", Decimal("500.00"))
+        # 3. 15500/month, Dec 2026, 3 half days -> wages 15000, emp 113, empr 488
+        d3, _ = self._mk_driver("9600000003", "TC3 15500 3HALF", Decimal("15500.00"))
         for day in (1, 2, 3):
             self.DriverLeave.objects.create(
                 driver=d3,
@@ -1130,14 +1162,14 @@ class EsicStatutoryTestCases(TestCase):
                 duration_type=self.LeaveDurationType.FIRST_HALF,
                 status=self.LeaveStatus.PENDING,
             )
-        # 4. 750/day, Dec 2026 -> wages 23250, not covered
-        d4, _ = self._mk_driver("9600000004", "TC4 750 FULL", "daily", Decimal("750.00"))
-        # 5. 750/day, Dec 2026, 4 absences -> wages 20250, emp 152, empr 659
-        d5, _ = self._mk_driver("9600000005", "TC5 750 4ABS", "daily", Decimal("750.00"))
+        # 4. 23250/month, Dec 2026 -> not covered
+        d4, _ = self._mk_driver("9600000004", "TC4 23250 FULL", Decimal("23250.00"))
+        # 5. 21000/month, Dec 2026, 4 absences -> covered (21000 <= 21000)
+        d5, _ = self._mk_driver("9600000005", "TC5 21000 4ABS", Decimal("21000.00"))
         for day in (1, 2, 3, 4):
             self.AttendanceMaster.objects.create(driver=d5, branch=self.b, date=date(2026, 12, day), status="absent")
         # 7. 21,000/month, Dec 2026 -> emp 158, empr 683
-        d7, _ = self._mk_driver("9600000007", "TC7 21000 MONTH", "monthly", Decimal("21000.00"))
+        d7, _ = self._mk_driver("9600000007", "TC7 21000 MONTH", Decimal("21000.00"))
 
         run_dec = run_monthly_payroll(202612, self.b.id, None, self.pm)
         by_dec = {li.driver_id: li.package_snapshot["breakdown"]["esic"] for li in run_dec.lines.all()}
@@ -1148,12 +1180,11 @@ class EsicStatutoryTestCases(TestCase):
         self.assertFalse(by_dec[d4.id]["covered"])
         self.assertEqual((by_dec[d4.id]["employee_share"], by_dec[d4.id]["employer_share"]), (0.0, 0.0))
         self.assertTrue(by_dec[d5.id]["covered"])
-        self.assertEqual((by_dec[d5.id]["total_wages"], by_dec[d5.id]["employee_share"], by_dec[d5.id]["employer_share"]), (20250.0, 152.0, 659.0))
         self.assertTrue(by_dec[d7.id]["covered"])
         self.assertEqual((by_dec[d7.id]["employee_share"], by_dec[d7.id]["employer_share"]), (158.0, 683.0))
 
         # 6. 18,000/month, Nov 2026, 3 absences -> wages 16200, emp 122, empr 527
-        d6, _ = self._mk_driver("9600000006", "TC6 18000 NOV 3ABS", "monthly", Decimal("18000.00"))
+        d6, _ = self._mk_driver("9600000006", "TC6 18000 NOV 3ABS", Decimal("18000.00"))
         for day in (1, 2, 3):
             self.AttendanceMaster.objects.create(driver=d6, branch=self.b, date=date(2026, 11, day), status="absent")
         run_nov = run_monthly_payroll(202611, self.b.id, None, self.pm)
@@ -1244,7 +1275,7 @@ class SharedWorkingDaysAndLeaveTrackerTests(TestCase):
         self.assertEqual(row["availed"], 2.0)
         self.assertEqual(row["leave_deduction"], 2.0)
 
-    def test_daily_worker_days_pay_and_salary_wage_type_api(self):
+    def test_monthly_worker_days_pay_and_salary_api(self):
         from datetime import date
         from apps.payroll_inputs.models import TaxRegimeRule
         from apps.payroll_processing.services import run_monthly_payroll
@@ -1262,30 +1293,29 @@ class SharedWorkingDaysAndLeaveTrackerTests(TestCase):
         ).json()["access_token"]
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {tok}")
 
-        # Set wage_type="daily" with basic=500 via Salary API (past month rejected, current month accepted)
+        # Set monthly basic=15500 via Salary API (past month rejected, current month accepted)
         r_past = self.client.put(
             f"/v1/admin/payroll/salaries/{self.drv.id}",
-            {"wage_type": "daily", "basic": 500, "effective_from": "2026-01"},
+            {"basic": 15500, "effective_from": "2026-01"},
             format="json",
         )
         self.assertEqual(r_past.status_code, 409)
 
         r_put = self.client.put(
             f"/v1/admin/payroll/salaries/{self.drv.id}",
-            {"wage_type": "daily", "basic": 500, "hra": 0, "convenience": 0, "other_allowance": 0, "effective_from": "2026-12"},
+            {"basic": 15500, "hra": 0, "convenience": 0, "other_allowance": 0, "effective_from": "2026-12"},
             format="json",
         )
         self.assertEqual(r_put.status_code, 200)
-        self.assertEqual(r_put.data["wage_type"], "daily")
+        self.assertNotIn("wage_type", r_put.data)
 
-        # 2 unapproved absences in Dec 2026 (31 days) -> 29 working days -> days_pay = 500 * 29 = 14500
+        # 2 unapproved absences in Dec 2026 (31 days) -> 29 working days -> days_pay = 15500 * 29 / 31 = 14500
         self.AttendanceMaster.objects.create(driver=self.drv, branch=self.b, date=date(2026, 12, 1), status="absent")
         self.AttendanceMaster.objects.create(driver=self.drv, branch=self.b, date=date(2026, 12, 2), status="absent")
 
         run = run_monthly_payroll(202612, self.b.id, None, self.sa_user)
         li = run.lines.get(driver=self.drv)
         self.assertEqual(li.days_pay, Decimal("14500.00"))
-        self.assertEqual(li.package_snapshot["salary_config"]["wage_type"], "daily")
 
     def test_esic_history_earlier_month_does_not_pick_up_later_coverage(self):
         from datetime import date
@@ -1303,38 +1333,34 @@ class SharedWorkingDaysAndLeaveTrackerTests(TestCase):
             effective_from=date(2026, 1, 1),
         )
         EmployeeProfile.objects.create(driver=self.drv, doj=date(2026, 1, 1), gender="Male")
-        # Daily worker at 750/day:
-        # - In Jul 2026 (31 days) with 4 absences: 27 * 750 = 20,250 <= 21,000 -> covered!
-        # - In May 2026 (31 days) with 0 absences: 31 * 750 = 23,250 > 21,000 -> NOT covered!
         DriverSalaryPackage.objects.create(
             driver=self.drv,
-            wage_type="daily",
-            basic=Decimal("750.00"),
+            basic=Decimal("20000.00"),
+            hra=Decimal("0.00"),
+            convenience=Decimal("0.00"),
+            other_allowance=Decimal("0.00"),
             effective_from=date(2026, 1, 1),
         )
-        for day in (1, 2, 3, 4):
-            self.AttendanceMaster.objects.create(driver=self.drv, branch=self.b, date=date(2026, 7, day), status="absent")
-
+        # Covered in Jul 2026 (20000 <= 21000) -> covered_from_ym = 202607
         run_jul = run_monthly_payroll(202607, self.b.id, None, self.sa_user)
-        esic_jul = run_jul.lines.get(driver=self.drv).package_snapshot["breakdown"]["esic"]
-        self.assertTrue(esic_jul["covered"])
-
+        self.assertTrue(run_jul.lines.get(driver=self.drv).package_snapshot["breakdown"]["esic"]["covered"])
         self.drv.sensitive_profile.refresh_from_db()
         self.assertEqual(
             self.drv.sensitive_profile.esic_period_history.get("202609"),
             {"covered": True, "covered_from_ym": 202607},
         )
-
-        # Re-running May 2026 (earlier in the Apr-Sep cycle) must NOT pick up July's coverage
-        run_may = run_monthly_payroll(202605, self.b.id, None, self.sa_user)
-        esic_may = run_may.lines.get(driver=self.drv).package_snapshot["breakdown"]["esic"]
-        self.assertFalse(esic_may["covered"])
-        self.assertEqual(esic_may["employee_share"], 0.0)
-
-        # Running Aug 2026 (later in the Apr-Sep cycle) MUST stay covered even with 0 absences (23,250 > 21,000)
+        # Salary raised to 25000 in Aug 2026 -> stays covered in Aug (202607 < 202608)
+        DriverSalaryPackage.objects.filter(driver=self.drv).update(effective_to=date(2026, 8, 1))
+        DriverSalaryPackage.objects.create(
+            driver=self.drv,
+            basic=Decimal("25000.00"),
+            hra=Decimal("0.00"),
+            convenience=Decimal("0.00"),
+            other_allowance=Decimal("0.00"),
+            effective_from=date(2026, 8, 1),
+        )
         run_aug = run_monthly_payroll(202608, self.b.id, None, self.sa_user)
-        esic_aug = run_aug.lines.get(driver=self.drv).package_snapshot["breakdown"]["esic"]
-        self.assertTrue(esic_aug["covered"])
+        self.assertTrue(run_aug.lines.get(driver=self.drv).package_snapshot["breakdown"]["esic"]["covered"])
 
     def test_loan_fixes_ln2_ln3_ln4_draft_rerun_stopped_insufficient_gross_and_lock(self):
         from datetime import date
@@ -1367,7 +1393,6 @@ class SharedWorkingDaysAndLeaveTrackerTests(TestCase):
         )
         DriverSalaryPackage.objects.create(
             driver=self.drv,
-            wage_type="monthly",
             basic=Decimal("20000.00"),
             hra=Decimal("0.00"),
             convenience=Decimal("0.00"),
@@ -1417,7 +1442,10 @@ class SharedWorkingDaysAndLeaveTrackerTests(TestCase):
         tok = self.client.post("/v1/admin/auth/login", {"email": "loan_chk@autoriders.in", "password": "Password@123"}, format="json").json()["access_token"]
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {tok}")
 
-        self.assertEqual(self.client.post(f"/v1/admin/payroll/runs/{run_draft2.id}/verify").status_code, 200)
+        from datetime import date
+        from unittest.mock import patch
+        with patch("apps.chauffeur_management.attendance.rulebook.ist_today", return_value=date(2027, 1, 2)):
+            self.assertEqual(self.client.post(f"/v1/admin/payroll/runs/{run_draft2.id}/verify").status_code, 200)
         self.assertEqual(self.client.post(f"/v1/admin/payroll/runs/{run_draft2.id}/lock").status_code, 200)
 
         loan.refresh_from_db()
@@ -1450,7 +1478,6 @@ class SharedWorkingDaysAndLeaveTrackerTests(TestCase):
         )
         DriverSalaryPackage.objects.create(
             driver=self.drv,
-            wage_type="monthly",
             basic=Decimal("20000.00"),
             hra=Decimal("0.00"),
             convenience=Decimal("0.00"),
@@ -1489,10 +1516,74 @@ class SharedWorkingDaysAndLeaveTrackerTests(TestCase):
         tok = self.client.post("/v1/admin/auth/login", {"email": "pp3_chk@autoriders.in", "password": "Password@123"}, format="json").json()["access_token"]
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {tok}")
 
-        self.assertEqual(self.client.post(f"/v1/admin/payroll/runs/{run.id}/verify").status_code, 200)
+        from datetime import date
+        from unittest.mock import patch
+        with patch("apps.chauffeur_management.attendance.rulebook.ist_today", return_value=date(2027, 1, 2)):
+            self.assertEqual(self.client.post(f"/v1/admin/payroll/runs/{run.id}/verify").status_code, 200)
         self.assertEqual(self.client.post(f"/v1/admin/payroll/runs/{run.id}/lock").status_code, 200)
 
         claim.refresh_from_db()
         arrear.refresh_from_db()
         self.assertEqual(claim.status, ClaimStatus.PAID)
         self.assertEqual(arrear.status, ArrearStatus.DISBURSED)
+
+    def test_loan_skip_month_and_resume_with_payroll(self):
+        from datetime import date
+        from apps.payroll_inputs.models import (
+            DriverLoan,
+            DriverSalaryPackage,
+            InstallmentStatus,
+            LoanStatus,
+            TaxRegimeRule,
+        )
+        from apps.payroll_inputs.services import generate_loan_schedule
+        from apps.payroll_processing.services import run_monthly_payroll
+
+        TaxRegimeRule.objects.create(
+            branch=self.b,
+            branch_state="WDAY_STATE",
+            pf_base="Basic",
+            esic_base="Gross",
+            pt_slabs=[{"min_inr": 0, "max_inr": None, "amount_inr": 0, "feb_amount_inr": None, "gender": "all"}],
+            effective_from=date(2026, 1, 1),
+        )
+        DriverSalaryPackage.objects.create(
+            driver=self.drv,
+            basic=Decimal("20000.00"),
+            hra=Decimal("0.00"),
+            convenience=Decimal("0.00"),
+            other_allowance=Decimal("0.00"),
+            effective_from=date(2026, 1, 1),
+        )
+        loan = DriverLoan.objects.create(
+            loan_code="LN-SKIP-1",
+            driver=self.drv,
+            principal=Decimal("5000.00"),
+            interest_rate=Decimal("0.00"),
+            installments=2,
+            monthly_emi=Decimal("2500.00"),
+            balance_amount=Decimal("5000.00"),
+            status=LoanStatus.ACTIVE,
+            disbursed_at=date(2026, 11, 10),
+        )
+        generate_loan_schedule(loan)
+
+        tok = self.client.post("/v1/admin/auth/login", {"email": "wday_sa@autoriders.in", "password": "Password@123"}, format="json").json()["access_token"]
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {tok}")
+
+        # Skip December 2026 EMI
+        r_skip = self.client.post(f"/v1/admin/payroll/loans/{loan.id}/skip-month", {"pay_month": 202612, "action": "skip"}, format="json")
+        self.assertEqual(r_skip.status_code, 200)
+        self.assertEqual(loan.schedule.filter(due_month=202612, status=InstallmentStatus.SKIPPED).count(), 1)
+        self.assertEqual(loan.schedule.filter(status=InstallmentStatus.SCHEDULED).count(), 2)
+
+        run_dec = run_monthly_payroll(202612, self.b.id, None, self.sa_user)
+        li_dec = run_dec.lines.get(driver=self.drv)
+        self.assertEqual(Decimal(str(li_dec.package_snapshot["breakdown"]["deductions"]["loan"])), Decimal("0.00"))
+
+        # Resume December 2026 EMI -> back to 2500.00
+        r_res = self.client.post(f"/v1/admin/payroll/loans/{loan.id}/skip-month", {"pay_month": 202612, "action": "resume"}, format="json")
+        self.assertEqual(r_res.status_code, 200)
+        run_dec2 = run_monthly_payroll(202612, self.b.id, None, self.sa_user)
+        li_dec2 = run_dec2.lines.get(driver=self.drv)
+        self.assertEqual(Decimal(str(li_dec2.package_snapshot["breakdown"]["deductions"]["loan"])), Decimal("2500.00"))

@@ -66,11 +66,55 @@ class PayrollExportView(APIView):
     def get(self, request, run_id: int):
         if not has_perm(request.user, "export_payroll"):
             return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
-        run = PayrollRun.objects.prefetch_related("lines__driver", "lines__driver__sensitive_profile").filter(id=run_id).first()
+        run = (
+            PayrollRun.objects.select_related("branch")
+            .prefetch_related("lines__driver", "lines__driver__sensitive_profile")
+            .filter(id=run_id)
+            .first()
+        )
         if not run or (run.branch_id and not is_branch_allowed(request.user, run.branch_id)):
             return Response({"detail": "Payroll run not found."}, status=status.HTTP_404_NOT_FOUND)
 
         include_sensitive = has_perm(request.user, "view_sensitive_profile")
+        lines_qs = run.lines.all()
+        branch_id_param = request.query_params.get("branch_id")
+        category_id_param = request.query_params.get("category_id")
+        if branch_id_param and branch_id_param != "All":
+            try:
+                bid = int(branch_id_param)
+                if not is_branch_allowed(request.user, bid):
+                    return Response({"detail": "Branch access denied."}, status=status.HTTP_403_FORBIDDEN)
+                lines_qs = lines_qs.filter(branch_id=bid)
+            except (TypeError, ValueError):
+                pass
+        if category_id_param and category_id_param != "All":
+            try:
+                lines_qs = lines_qs.filter(ride_category_id=int(category_id_param))
+            except (TypeError, ValueError):
+                pass
+
+        if request.query_params.get("export_format") == "xlsx":
+            from apps.accounts.models import Branch
+            from apps.payroll_published.excel_export import build_driver_salary_sheet_xlsx
+
+            branch_label = None
+            if branch_id_param and branch_id_param != "All":
+                b_obj = Branch.objects.filter(id=branch_id_param).first()
+                if b_obj:
+                    branch_label = b_obj.name
+            xlsx_bytes = build_driver_salary_sheet_xlsx(
+                run,
+                lines_qs,
+                include_sensitive=include_sensitive,
+                branch_label=branch_label,
+            )
+            resp = HttpResponse(
+                xlsx_bytes,
+                content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+            resp["Content-Disposition"] = f'attachment; filename="payroll_{run.pay_month}.xlsx"'
+            return resp
+
         resp = HttpResponse(content_type="text/csv")
         resp["Content-Disposition"] = f'attachment; filename="payroll_{run.pay_month}.csv"'
         writer = csv.writer(resp)
@@ -80,7 +124,7 @@ class PayrollExportView(APIView):
             headers.extend(["PAN", "Bank", "Account No", "IFSC", "PF No"])
         writer.writerow(headers)
 
-        for li in run.lines.all():
+        for li in lines_qs:
             row = [
                 li.driver_id, li.driver.name, li.days_pay, li.total_ot,
                 li.total_gross_payout, li.total_deductions, li.net_pay,

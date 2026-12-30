@@ -15,18 +15,23 @@ export function useLiveDriversFilter() {
 
   useEffect(() => {
     let active = true
-    apiClient
-      .get('/v1/admin/live/drivers')
-      .then((res) => {
-        if (active && Array.isArray(res.data?.items)) {
-          setDrivers(res.data.items)
-        }
-      })
-      .catch(() => {
-        // Keep initial empty/fallback state on network error
-      })
+    const fetchLive = () => {
+      apiClient
+        .get('/v1/admin/live/drivers')
+        .then((res) => {
+          if (active && Array.isArray(res.data?.items)) {
+            setDrivers(res.data.items)
+          }
+        })
+        .catch(() => {
+          // Keep initial empty/fallback state on network error
+        })
+    }
+    fetchLive()
+    const timer = window.setInterval(fetchLive, 15000)
     return () => {
       active = false
+      window.clearInterval(timer)
     }
   }, [])
 

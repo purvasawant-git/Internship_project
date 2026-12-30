@@ -40,7 +40,8 @@ interface DriverDetailData {
   login_id_masked: string
   login_type: string
   mobile: string
-  default_category: string | null
+  default_category?: string | null
+  ride_category?: string | null
   ride_category_id?: number | null
   reporting_from?: string | null
   reporting_to?: string | null
@@ -133,7 +134,7 @@ export function DriverProfileModal({
           setEditName(res.data.name || '')
           setEditMobile(res.data.mobile || '')
           setEditBranchId(res.data.branch_id || ''); loadCategories(res.data.branch_id)
-          setEditCategory(res.data.default_category || '')
+          setEditCategory(res.data.ride_category || res.data.default_category || '')
           setEditDutyHours(res.data.default_duty_hours != null ? String(res.data.default_duty_hours) : '')
           setEditDlNumber(res.data.dl_number || '')
           setEditDlExpiry(res.data.dl_expiry || '')
@@ -159,6 +160,21 @@ export function DriverProfileModal({
       window.removeEventListener('keydown', handleKeyDown)
     }
   }, [driverId, onClose])
+
+  // Reload categories when branch changes in edit mode
+  useEffect(() => {
+    if (!editBranchId) return
+    let active = true
+    apiClient.get<CategoryItem[]>(`/v1/categories?branch_id=${editBranchId}`).then((res) => {
+      if (!active || !Array.isArray(res.data)) return
+      const activeCats = res.data.filter((c: any) => c.is_active !== false)
+      setCategories(activeCats)
+      if (activeCats.length > 0 && !activeCats.some((c) => c.name === editCategory)) {
+        setEditCategory(activeCats[0].name)
+      }
+    }).catch(() => {})
+    return () => { active = false }
+  }, [editBranchId])
 
   // Automatically sync duty hours from category
   useEffect(() => {
@@ -493,7 +509,7 @@ export function DriverProfileModal({
                     </div>
                     <div>
                       <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-0.5">Category</span>
-                      <span className="text-xs font-semibold text-slate-800">{detail.default_category || 'Standard Duty'}</span>
+                      <span className="text-xs font-semibold text-slate-800">{detail.ride_category || detail.default_category || '—'}</span>
                     </div>
                     <div>
                       <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-0.5">Reporting Hours</span>

@@ -250,3 +250,57 @@ class OvertimeRateEndpointTests(TestCase):
             self.client.post("/v1/admin/payroll/holds", {"driver_id": self.d_other_branch.id, "effective_pay_month": 202612}, format="json").status_code,
             404,
         )
+
+    def test_add_driver_creates_profile_and_salary_package_realtime(self):
+        from apps.accounts.models import AdminProfile, User, UserType
+        from django.contrib.auth.models import Group
+        from apps.drivers.models import Driver
+
+        sa = User.objects.create_user(username="drv_sa@autoriders.in", email="drv_sa@autoriders.in", password="Password@123", user_type=UserType.ADMIN)
+        sa.groups.add(Group.objects.get(name="super_admin"))
+        AdminProfile.objects.create(user=sa)
+        self._auth("drv_sa@autoriders.in")
+
+        res = self.client.post(
+            "/v1/admin/drivers",
+            {
+                "name": "NEW CHAUFFEUR",
+                "mobile": "9888888801",
+                "doj": "2026-06-15",
+                "gender": "Male",
+                "is_active": True,
+                "branch_id": self.b1.id,
+                "ride_category_id": self.cat1.id,
+                "is_disabled": True,
+                "disability_details": "Hearing aid",
+                "blood_group": "O+",
+                "address": "Andheri West, Mumbai",
+                "basic": 14000,
+                "hra": 2000,
+                "convenience": 1500,
+                "other_allowance": 500,
+                "overtime_rate": 150,
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, 201)
+        drv_id = res.data["driver"]["id"]
+        drv = Driver.objects.select_related("sensitive_profile").get(id=drv_id)
+        self.assertEqual(drv.sensitive_profile.blood_group, "O+")
+        self.assertEqual(drv.sensitive_profile.disability_details, "Hearing aid")
+        self.assertEqual(drv.sensitive_profile.address, "Andheri West, Mumbai")
+
+        # Immediately visible in Salary, Overtime Rate (with DOJ), and Leave Tracker
+        sal_res = self.client.get(f"/v1/admin/payroll/salaries?branch_id={self.b1.id}")
+        sal_row = next(x for x in sal_res.data["items"] if x["driver_id"] == drv_id)
+        self.assertEqual(sal_row["basic"], 14000.0)
+        self.assertEqual(sal_row["total_package"], 18000.0)
+
+        ot_res = self.client.get(f"/v1/admin/payroll/overtime-rates?branch_id={self.b1.id}")
+        ot_row = next(x for x in ot_res.data["items"] if x["driver_id"] == drv_id)
+        self.assertEqual(ot_row["doj"], "2026-06-15")
+        self.assertEqual(ot_row["overtime_rate"], 150.0)
+
+        lv_res = self.client.get(f"/v1/admin/leaves/employee?year=2026&branch_id={self.b1.id}")
+        lv_row = next(x for x in lv_res.data["items"] if x["driver_id"] == drv_id)
+        self.assertEqual(lv_row["joining_date"], "2026-06-15")

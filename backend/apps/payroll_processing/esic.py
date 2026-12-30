@@ -28,7 +28,6 @@ def compute_working_days_and_esic_wages(
     month_end: date,
     att_rows: list,
     leave_rows: list,
-    wage_type: str,
     basic: Decimal,
     hra: Decimal = Decimal("0.00"),
     convenience: Decimal = Decimal("0.00"),
@@ -36,12 +35,11 @@ def compute_working_days_and_esic_wages(
     overtime_and_extra: Decimal = Decimal("0.00"),
 ) -> dict:
     """
-    Compute ESIC working days, basic wages, total wages, and coverage-test wages.
+    Compute ESIC working days, basic wages, total wages, and coverage-test wages (monthly salary).
     - working_days = days_in_month - unapproved_absent_days - (unapproved_half_days // 2)
     - Approved leaves and holidays are never deducted.
-    - Daily worker: basic_wages = daily_rate * working_days; coverage test uses daily_rate * working_days.
-    - Monthly worker: basic_wages = full_monthly_salary * working_days / days_in_month;
-      coverage test uses full_monthly_salary (excluding OT).
+    - basic_wages = full_monthly_salary * working_days / days_in_month
+    - coverage_test_wages = full_monthly_salary (excluding OT)
     """
     summary = compute_working_days_and_leave_summary(
         period_start=month_start,
@@ -54,18 +52,13 @@ def compute_working_days_and_esic_wages(
     deducted_days = summary["deducted_days"]
     working_days = max(0, days_in_month - deducted_days)
 
-    wt = (wage_type or "monthly").lower()
-    if wt == "daily":
-        basic_wages = _q2(basic * Decimal(working_days))
-        coverage_test_wages = basic_wages
-    else:
-        full_monthly = basic + hra + convenience + other_allowance
-        basic_wages = (
-            _q2((full_monthly * Decimal(working_days)) / Decimal(days_in_month))
-            if days_in_month > 0
-            else Decimal("0.00")
-        )
-        coverage_test_wages = full_monthly
+    full_monthly = basic + hra + convenience + other_allowance
+    basic_wages = (
+        _q2((full_monthly * Decimal(working_days)) / Decimal(days_in_month))
+        if days_in_month > 0
+        else Decimal("0.00")
+    )
+    coverage_test_wages = full_monthly
 
     total_wages = _q2(basic_wages + overtime_and_extra)
     return {

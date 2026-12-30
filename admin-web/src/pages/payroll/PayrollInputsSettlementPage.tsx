@@ -378,7 +378,7 @@ export default function PayrollInputsSettlementPage() {
                 >
                   {driverOptions.map((d) => (
                     <option key={d.driver_id} value={d.driver_id}>
-                      {d.emp_code} — {d.name}
+                      {d.name}
                     </option>
                   ))}
                 </select>

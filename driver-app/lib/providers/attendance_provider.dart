@@ -32,6 +32,7 @@ class AttendanceProvider with ChangeNotifier {
   bool _dismissedAutoCloseNotice = false;
 
   bool get isLoading => _isLoading;
+  bool get hasLoadedOnce => _todayData != null;
   bool get isPunching => _isPunching;
   String? get punchPhase => _punchPhase;
   String? get errorMessage => _errorMessage;

@@ -1,4 +1,5 @@
-from datetime import date
+from datetime import date, timedelta
+from decimal import Decimal
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 from rest_framework import status
@@ -24,6 +25,91 @@ def _matching_drivers_for_holiday(h: HolidayList):
         if h.ride_category_id is not None:
             qs = qs.filter(ride_category_id=h.ride_category_id)
     return qs
+
+
+def _validate_holiday_month_editable(h_date: date, branch_id: int | None) -> str | None:
+    """Allow current/future months, or at most 1 previous month ONLY if its payroll run is not verified/locked."""
+    today = ist_today()
+    cur_month_start = today.replace(day=1)
+    if cur_month_start.month == 1:
+        prev_month_start = date(cur_month_start.year - 1, 12, 1)
+    else:
+        prev_month_start = date(cur_month_start.year, cur_month_start.month - 1, 1)
+
+    if h_date < prev_month_start:
+        return f"Holidays cannot be modified more than 1 previous month in the past (earliest allowed: {prev_month_start.isoformat()})."
+
+    if h_date < cur_month_start:
+        from apps.payroll_processing.models import PayrollRun, PayrollRunStatus
+        ym = h_date.year * 100 + h_date.month
+        qs = PayrollRun.objects.filter(
+            pay_month=ym,
+            status__in=[
+                PayrollRunStatus.VERIFIED,
+                PayrollRunStatus.LOCKED,
+                PayrollRunStatus.PUBLISHED,
+                PayrollRunStatus.PAID,
+            ],
+        )
+        if branch_id is not None:
+            qs = qs.filter(Q(branch_id=branch_id) | Q(branch_id__isnull=True))
+        if qs.exists():
+            return f"Cannot modify holidays for {h_date.strftime('%Y-%m')} because payroll is already verified or locked."
+    return None
+
+
+def _dissolve_leaves_for_holiday(h: HolidayList) -> None:
+    """Remove/split any overlapping non-rejected leaves on the holiday date for matching drivers."""
+    from apps.chauffeur_management.leave.models import DriverLeave, LeaveStatus
+    from apps.chauffeur_management.leave.views import _recalculate_leave_months
+
+    driver_ids = list(_matching_drivers_for_holiday(h).values_list("id", flat=True))
+    if not driver_ids:
+        return
+
+    affected_drivers: set[int] = set()
+    overlapping = list(
+        DriverLeave.objects.filter(
+            driver_id__in=driver_ids,
+            from_date__lte=h.date,
+            to_date__gte=h.date,
+        ).exclude(status=LeaveStatus.REJECTED)
+    )
+    for lv in overlapping:
+        affected_drivers.add(lv.driver_id)
+        if lv.from_date == h.date and lv.to_date == h.date:
+            lv.delete()
+        elif lv.from_date == h.date:
+            lv.from_date = h.date + timedelta(days=1)
+            lv.days = Decimal(str((lv.to_date - lv.from_date).days + 1))
+            lv.save(update_fields=["from_date", "days"])
+        elif lv.to_date == h.date:
+            lv.to_date = h.date - timedelta(days=1)
+            lv.days = Decimal(str((lv.to_date - lv.from_date).days + 1))
+            lv.save(update_fields=["to_date", "days"])
+        else:
+            orig_to = lv.to_date
+            lv.to_date = h.date - timedelta(days=1)
+            lv.days = Decimal(str((lv.to_date - lv.from_date).days + 1))
+            lv.save(update_fields=["to_date", "days"])
+
+            after_from = h.date + timedelta(days=1)
+            DriverLeave.objects.create(
+                driver_id=lv.driver_id,
+                leave_type=lv.leave_type,
+                from_date=after_from,
+                to_date=orig_to,
+                days=Decimal(str((orig_to - after_from).days + 1)),
+                duration_type=lv.duration_type,
+                status=lv.status,
+                reason=lv.reason,
+                created_by_id=lv.created_by_id,
+                approved_by_id=lv.approved_by_id,
+                approved_at=lv.approved_at,
+            )
+
+    for did in affected_drivers:
+        _recalculate_leave_months(did, [(h.date, h.date)])
 
 
 def _sync_holiday_to_attendance(h: HolidayList, deleted: bool = False) -> None:
@@ -58,6 +144,7 @@ def _sync_holiday_to_attendance(h: HolidayList, deleted: bool = False) -> None:
         status="absent",
         locked_by_override=False,
     ).update(status="holiday", auto_marked=True, note=f"Holiday: {h.name}")
+    _dissolve_leaves_for_holiday(h)
 
 
 def _serialize_holiday(h: HolidayList) -> dict:
@@ -122,6 +209,9 @@ class AdminHolidayListCreateView(APIView):
                             status=status.HTTP_400_BAD_REQUEST,
                         )
                     h_date = date.fromisoformat(str(entry["date"])[:10])
+                    err_msg = _validate_holiday_month_editable(h_date, int(branch_id) if branch_id else None)
+                    if err_msg:
+                        return Response({"detail": err_msg}, status=status.HTTP_409_CONFLICT)
                     name = (entry.get("name") or "").strip()
                     if not name:
                         return Response({"detail": "Holiday name is required."}, status=status.HTTP_400_BAD_REQUEST)
@@ -183,8 +273,15 @@ class HolidayDetailView(APIView):
             if not name:
                 return Response({"detail": "Holiday name is required."}, status=status.HTTP_400_BAD_REQUEST)
             h.name = name
+        err_old = _validate_holiday_month_editable(h.date, h.branch_id)
+        if err_old:
+            return Response({"detail": err_old}, status=status.HTTP_409_CONFLICT)
         if "date" in request.data and request.data["date"]:
-            h.date = date.fromisoformat(str(request.data["date"])[:10])
+            new_date = date.fromisoformat(str(request.data["date"])[:10])
+            err_new = _validate_holiday_month_editable(new_date, h.branch_id)
+            if err_new:
+                return Response({"detail": err_new}, status=status.HTTP_409_CONFLICT)
+            h.date = new_date
         try:
             h.save()
         except IntegrityError:
@@ -206,6 +303,9 @@ class HolidayDetailView(APIView):
             return Response({"detail": "Only Super Admin can delete global/national holidays."}, status=status.HTTP_403_FORBIDDEN)
         if h.branch_id is not None and not is_branch_allowed(request.user, h.branch_id):
             return Response({"detail": "Branch not permitted."}, status=status.HTTP_403_FORBIDDEN)
+        err_del = _validate_holiday_month_editable(h.date, h.branch_id)
+        if err_del:
+            return Response({"detail": err_del}, status=status.HTTP_409_CONFLICT)
         _sync_holiday_to_attendance(h, deleted=True)
         h.delete()
         return Response({"detail": "Holiday deleted."})

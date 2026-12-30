@@ -9,7 +9,7 @@ from rest_framework.views import APIView
 
 from apps.accounts.authentication import AdminJWTAuthentication
 from apps.accounts.rbac import RBACPermission, has_perm, is_branch_allowed, is_category_allowed
-from apps.chauffeur_management.attendance.models import AttendanceMaster
+from apps.chauffeur_management.attendance.models import AttendanceMaster, HolidayList
 from apps.chauffeur_management.attendance.rulebook import ist_today
 from apps.chauffeur_management.leave.models import (
     DriverLeave,
@@ -24,6 +24,24 @@ from apps.drivers.models import Driver
 MAX_LEAVE_BALANCE_CAP = Decimal("45.0")
 
 ALLOWED_LEAVE_TYPES = {"CL", "SL", "CASUAL LEAVE", "SICK LEAVE", "HALF DAY"}
+
+
+def _validate_admin_leave_dates(driver: Driver, from_date: date, to_date: date, *, check_prev_month: bool = True) -> str | None:
+    if check_prev_month and from_date < ist_today().replace(day=1):
+        return "Admins cannot manually apply or modify leave for previous months."
+
+    holiday = (
+        HolidayList.objects.filter(date__range=(from_date, to_date))
+        .filter(
+            Q(is_national=True)
+            | (Q(branch_id=driver.branch_id) & (Q(ride_category_id__isnull=True) | Q(ride_category_id=driver.ride_category_id)))
+        )
+        .order_by("date")
+        .first()
+    )
+    if holiday:
+        return f"Cannot apply leave on declared holiday {holiday.date.isoformat()} ({holiday.name})."
+    return None
 
 
 def _recalculate_leave_months(driver_id: int, ranges: list[tuple[date, date]]) -> None:
@@ -145,6 +163,10 @@ class LeaveCalendarView(APIView):
         if not from_date or to_date < from_date:
             return Response({"detail": "Invalid leave date range."}, status=status.HTTP_400_BAD_REQUEST)
 
+        err_msg = _validate_admin_leave_dates(driver, from_date, to_date)
+        if err_msg:
+            return Response({"detail": err_msg}, status=status.HTTP_409_CONFLICT)
+
         leave_type = _validate_leave_type(request.data.get("leave_type") or "CL")
         if not leave_type:
             return Response(
@@ -211,6 +233,13 @@ class LeaveDetailView(APIView):
         if leave.to_date < leave.from_date:
             return Response({"detail": "to_date cannot be before from_date."}, status=status.HTTP_400_BAD_REQUEST)
 
+        is_date_edit = "from_date" in request.data or "to_date" in request.data
+        is_admin_created = leave.created_by_id != leave.driver.user_id
+        if is_date_edit or is_admin_created:
+            err_msg = _validate_admin_leave_dates(leave.driver, leave.from_date, leave.to_date, check_prev_month=is_date_edit or is_admin_created)
+            if err_msg:
+                return Response({"detail": err_msg}, status=status.HTTP_409_CONFLICT)
+
         if "leave_type" in request.data and request.data["leave_type"]:
             validated = _validate_leave_type(str(request.data["leave_type"]))
             if not validated:
@@ -256,6 +285,8 @@ class LeaveDetailView(APIView):
             return Response({"detail": "Leave record not found or not permitted."}, status=status.HTTP_404_NOT_FOUND)
         drv_id = leave.driver_id
         old_from, old_to = leave.from_date, leave.to_date
+        if old_from < ist_today().replace(day=1):
+            return Response({"detail": "Admins cannot delete leave records from previous months."}, status=status.HTTP_409_CONFLICT)
         leave.delete()
         _recalculate_leave_months(drv_id, [(old_from, old_to)])
         return Response({"deleted": True, "id": leave_id}, status=status.HTTP_200_OK)
@@ -506,6 +537,9 @@ class LeaveGrantBatchView(APIView):
                 drv = Driver.objects.filter(id=int(did)).first()
                 if not drv or not is_branch_allowed(request.user, drv.branch_id):
                     return Response({"detail": f"Driver {did} not permitted."}, status=status.HTTP_403_FORBIDDEN)
+                err_msg = _validate_admin_leave_dates(drv, from_date, to_date)
+                if err_msg:
+                    return Response({"detail": err_msg}, status=status.HTTP_409_CONFLICT)
                 leave = DriverLeave.objects.create(
                     driver=drv,
                     leave_type=leave_type,

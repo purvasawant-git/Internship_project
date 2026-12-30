@@ -444,7 +444,6 @@ def _sync_salary_package_to_mongo(d: Driver, pkg: DriverSalaryPackage, user_id: 
 
 def _serialize_driver_salary(d: Driver, pkg: DriverSalaryPackage | None) -> dict:
     if pkg is not None:
-        wage_type = getattr(pkg, "wage_type", "monthly") or "monthly"
         basic = float(pkg.basic)
         hra = float(pkg.hra)
         convenience = float(pkg.convenience)
@@ -454,7 +453,6 @@ def _serialize_driver_salary(d: Driver, pkg: DriverSalaryPackage | None) -> dict
         eff_from = pkg.effective_from.isoformat()
         eff_to = pkg.effective_to.isoformat() if pkg.effective_to else None
     else:
-        wage_type = "monthly"
         basic, hra, convenience, other_allowance, overtime_rate = 0.0, 0.0, 0.0, 0.0, 0.0
         salary_missing = True
         eff_from = None
@@ -463,7 +461,6 @@ def _serialize_driver_salary(d: Driver, pkg: DriverSalaryPackage | None) -> dict
     total = round(basic + hra + convenience + other_allowance, 2)
     return {
         "driver_id": d.id,
-        "wage_type": wage_type,
         "emp_code": f"DRV-{d.id}",
         "name": d.name,
         "mobile": d.mobile,
@@ -553,11 +550,6 @@ class DriverSalaryDetailView(APIView):
 
         eff = parse_effective_month(request.data.get("effective_from"))
         updates: dict = {}
-        if "wage_type" in request.data:
-            wt = str(request.data["wage_type"]).strip().lower()
-            if wt not in ("monthly", "daily"):
-                return Response({"detail": "wage_type must be 'monthly' or 'daily'."}, status=status.HTTP_400_BAD_REQUEST)
-            updates["wage_type"] = wt
         for field_name in ("basic", "hra", "convenience", "other_allowance", "overtime_rate"):
             if field_name in request.data:
                 try:
@@ -582,6 +574,8 @@ _MAX_OT_RATE = Decimal("999999.99")
 
 def _serialize_driver_overtime_rate(d: Driver, pkg: DriverSalaryPackage | None) -> dict:
     salary_missing = pkg is None or Decimal(str(pkg.basic or "0")) <= Decimal("0")
+    prof = getattr(d, "sensitive_profile", None)
+    doj_val = prof.doj if (prof and prof.doj) else (d.created_at.date() if d.created_at else None)
     return {
         "driver_id": d.id,
         "emp_code": f"DRV-{d.id}",
@@ -591,7 +585,7 @@ def _serialize_driver_overtime_rate(d: Driver, pkg: DriverSalaryPackage | None) 
         "branch_name": d.branch.name if d.branch_id else "",
         "category_id": d.ride_category_id,
         "category_name": d.ride_category.name if d.ride_category_id else "",
-        "doj": d.created_at.date().isoformat() if d.created_at else None,
+        "doj": doj_val.isoformat() if doj_val else None,
         "salary_missing": salary_missing,
         "overtime_rate": None if salary_missing else float(pkg.overtime_rate),
         "effective_from": pkg.effective_from.isoformat() if pkg else None,
@@ -611,8 +605,8 @@ class DriverOvertimeRateListView(APIView):
 
         eff = parse_effective_month(request.query_params.get("effective_from"))
         qs = apply_branch_and_category_scope(
-            Driver.objects.select_related("branch", "ride_category")
-            .only("id", "name", "mobile", "created_at", "branch_id", "ride_category_id", "branch__name", "ride_category__name")
+            Driver.objects.select_related("branch", "ride_category", "sensitive_profile")
+            .only("id", "name", "mobile", "created_at", "branch_id", "ride_category_id", "branch__name", "ride_category__name", "sensitive_profile__doj")
             .filter(is_active=True),
             request.user,
             branch_field="branch_id",
@@ -768,6 +762,7 @@ class LoanListCreateView(APIView):
 
         disbursed = parse_iso_date(request.data.get("disbursed_at") or request.data.get("disbursed_date"), "disbursed_at") or date.today()
         code = (request.data.get("loan_code") or "").strip() or f"LN-{drv.id}-{int(timezone.now().timestamp()) % 100000}"
+        start_pay_month = request.data.get("start_pay_month")
 
         with transaction.atomic():
             loan = DriverLoan.objects.create(
@@ -783,7 +778,24 @@ class LoanListCreateView(APIView):
                 status=LoanStatus.ACTIVE,
                 disbursed_at=disbursed,
             )
-            generate_loan_schedule(loan)
+            rows = generate_loan_schedule(loan)
+            if start_pay_month:
+                try:
+                    sy, sm = int(start_pay_month) // 100, int(start_pay_month) % 100
+                    if 1 <= sm <= 12:
+                        from apps.payroll_inputs.services import add_months
+                        base_dt = date(sy, sm, 1)
+                        for idx_row, inst_row in enumerate(rows):
+                            dt = add_months(base_dt, idx_row)
+                            inst_row.due_month = dt.year * 100 + dt.month
+                            inst_row.save(update_fields=["due_month"])
+                except (TypeError, ValueError):
+                    pass
+        try:
+            from apps.payroll_processing.services import recompute_unlocked_payroll_for_driver
+            recompute_unlocked_payroll_for_driver(drv.id)
+        except Exception:
+            pass
         loan.refresh_from_db()
         return Response(_serialize_loan(loan), status=status.HTTP_201_CREATED)
 
@@ -901,6 +913,103 @@ class LoanScheduleView(APIView):
                 for s in loan.schedule.all()
             ],
         })
+
+
+class LoanSkipMonthView(APIView):
+    """POST /v1/admin/payroll/loans/<loan_id>/skip-month — pause or resume an installment for a given YYYYMM."""
+    authentication_classes = [AdminJWTAuthentication]
+    permission_classes = [RBACPermission]
+
+    def post(self, request, loan_id: int):
+        if not has_perm(request.user, "edit_payroll_inputs"):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        try:
+            pay_month = int(request.data["pay_month"])
+        except (KeyError, TypeError, ValueError):
+            return Response({"detail": "pay_month (YYYYMM) is required."}, status=status.HTTP_400_BAD_REQUEST)
+        action = str(request.data.get("action") or "skip").strip().lower()
+        if action not in ("skip", "resume"):
+            return Response({"detail": "action must be 'skip' or 'resume'."}, status=status.HTTP_400_BAD_REQUEST)
+
+        from apps.payroll_inputs.services import add_months
+        from apps.payroll_processing.models import PayrollRun, PayrollRunStatus
+
+        with transaction.atomic():
+            loan = (
+                DriverLoan.objects.select_for_update(of=("self",))
+                .select_related("driver")
+                .filter(id=loan_id)
+                .first()
+            )
+            if not loan or not is_branch_allowed(request.user, loan.driver.branch_id) or not is_category_allowed(request.user, loan.driver.ride_category_id):
+                return Response({"detail": "Loan not found or not permitted."}, status=status.HTTP_404_NOT_FOUND)
+            if loan.status != LoanStatus.ACTIVE:
+                return Response({"detail": "Only ACTIVE loans can be paused or resumed."}, status=status.HTTP_409_CONFLICT)
+
+            locked_exists = PayrollRun.objects.filter(
+                pay_month=pay_month,
+                status__in=[PayrollRunStatus.LOCKED, PayrollRunStatus.PUBLISHED, PayrollRunStatus.PAID],
+                lines__driver_id=loan.driver_id,
+            ).exists()
+            if locked_exists:
+                return Response({"detail": f"Payroll for {pay_month} is already locked."}, status=status.HTTP_409_CONFLICT)
+
+            if action == "skip":
+                inst = (
+                    LoanRepaymentSchedule.objects.select_for_update()
+                    .filter(loan=loan, due_month=pay_month, status=InstallmentStatus.SCHEDULED)
+                    .order_by("installment_no")
+                    .first()
+                )
+                if not inst:
+                    return Response({"detail": f"No scheduled installment found for {pay_month}."}, status=status.HTTP_404_NOT_FOUND)
+                inst.status = InstallmentStatus.SKIPPED
+                inst.save(update_fields=["status"])
+
+                last_inst = LoanRepaymentSchedule.objects.filter(loan=loan).order_by("-installment_no").first()
+                last_ym = last_inst.due_month if last_inst else pay_month
+                ly, lm = last_ym // 100, last_ym % 100
+                next_dt = add_months(date(ly, lm, 1), 1)
+                LoanRepaymentSchedule.objects.create(
+                    loan=loan,
+                    installment_no=(last_inst.installment_no + 1) if last_inst else 1,
+                    due_month=next_dt.year * 100 + next_dt.month,
+                    principal_paid=inst.principal_paid,
+                    interest_paid=inst.interest_paid,
+                    total_emi=inst.total_emi,
+                    remaining_balance=Decimal("0.00"),
+                    status=InstallmentStatus.SCHEDULED,
+                )
+            else:
+                inst = (
+                    LoanRepaymentSchedule.objects.select_for_update()
+                    .filter(loan=loan, due_month=pay_month, status=InstallmentStatus.SKIPPED)
+                    .order_by("installment_no")
+                    .first()
+                )
+                if not inst:
+                    return Response({"detail": f"No skipped installment found for {pay_month}."}, status=status.HTTP_404_NOT_FOUND)
+                inst.status = InstallmentStatus.SCHEDULED
+                inst.save(update_fields=["status"])
+                extra = (
+                    LoanRepaymentSchedule.objects.filter(
+                        loan=loan,
+                        status=InstallmentStatus.SCHEDULED,
+                        installment_no__gt=loan.installments,
+                    )
+                    .order_by("-installment_no")
+                    .first()
+                )
+                if extra:
+                    extra.delete()
+
+        try:
+            from apps.payroll_processing.services import recompute_unlocked_payroll_for_driver
+            recompute_unlocked_payroll_for_driver(loan.driver_id)
+        except Exception:
+            pass
+
+        return Response({"loan_id": loan.id, "pay_month": pay_month, "action": action})
 
 
 def _serialize_hold(h: SalaryHold) -> dict:
@@ -1108,9 +1217,11 @@ def _serialize_reimbursement(c: ReimbursementClaim) -> dict:
         "category_name": c.driver.ride_category.name if c.driver.ride_category_id else "",
         "expense_type": c.expense_type,
         "bill_date": c.bill_date.isoformat() if c.bill_date else None,
+        "description": c.description or "",
         "claimed_amount": float(c.claimed_amount),
         "approved_amount": float(c.approved_amount if c.approved_amount is not None else c.claimed_amount),
         "receipt_object_key": c.receipt_object_key or "",
+        "has_receipt": bool(c.receipt_object_key),
         "payout_pay_month": c.payout_pay_month,
         "status": c.status,
     }
@@ -1163,6 +1274,11 @@ class ReimbursementListCreateView(APIView):
             status=st,
             approved_by=request.user if st == ClaimStatus.APPROVED else None,
         )
+        try:
+            from apps.payroll_processing.services import recompute_unlocked_payroll_for_driver
+            recompute_unlocked_payroll_for_driver(drv.id)
+        except Exception:
+            pass
         return Response(_serialize_reimbursement(claim), status=status.HTTP_201_CREATED)
 
 
@@ -1195,8 +1311,18 @@ class ReimbursementDetailView(APIView):
         if "payout_pay_month" in request.data:
             claim.payout_pay_month = int(request.data["payout_pay_month"])
         if "status" in request.data and str(request.data["status"]).upper() in dict(ClaimStatus.choices):
-            claim.status = str(request.data["status"]).upper()
+            new_st = str(request.data["status"]).upper()
+            claim.status = new_st
+            if new_st == ClaimStatus.APPROVED:
+                claim.approved_by = request.user
+                if claim.approved_amount is None:
+                    claim.approved_amount = claim.claimed_amount
         claim.save()
+        try:
+            from apps.payroll_processing.services import recompute_unlocked_payroll_for_driver
+            recompute_unlocked_payroll_for_driver(claim.driver_id)
+        except Exception:
+            pass
         return Response(_serialize_reimbursement(claim))
 
     def delete(self, request, claim_id: int):
@@ -1207,8 +1333,43 @@ class ReimbursementDetailView(APIView):
             return Response({"detail": "Reimbursement claim not found."}, status=status.HTTP_404_NOT_FOUND)
         if claim.status == ClaimStatus.PAID:
             return Response({"detail": "Paid claims cannot be deleted."}, status=status.HTTP_409_CONFLICT)
+        drv_id = claim.driver_id
         claim.delete()
+        try:
+            from apps.payroll_processing.services import recompute_unlocked_payroll_for_driver
+            recompute_unlocked_payroll_for_driver(drv_id)
+        except Exception:
+            pass
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class ReimbursementReceiptView(APIView):
+    """GET /v1/admin/payroll/reimbursements/<claim_id>/receipt — stream stored receipt file to scoped admin."""
+
+    authentication_classes = [AdminJWTAuthentication]
+    permission_classes = [RBACPermission]
+
+    def get(self, request, claim_id: int):
+        if not (has_perm(request.user, "view_payroll_inputs") or has_perm(request.user, "edit_payroll_inputs")):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        claim = ReimbursementClaim.objects.select_related("driver").filter(id=claim_id).first()
+        if not claim or not is_branch_allowed(request.user, claim.driver.branch_id) or not is_category_allowed(request.user, claim.driver.ride_category_id):
+            return Response({"detail": "Reimbursement claim not found."}, status=status.HTTP_404_NOT_FOUND)
+        if not claim.receipt_object_key:
+            return Response({"detail": "No receipt attached to this claim."}, status=status.HTTP_404_NOT_FOUND)
+
+        from django.core.files.storage import default_storage
+        from django.http import FileResponse
+        import mimetypes
+
+        if not default_storage.exists(claim.receipt_object_key):
+            return Response({"detail": "Receipt file not found in storage."}, status=status.HTTP_404_NOT_FOUND)
+
+        ctype, _ = mimetypes.guess_type(claim.receipt_object_key)
+        return FileResponse(
+            default_storage.open(claim.receipt_object_key, "rb"),
+            content_type=ctype or "application/octet-stream",
+        )
 
 
 def _serialize_settlement(s: FinalSettlement) -> dict:

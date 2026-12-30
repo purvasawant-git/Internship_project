@@ -79,8 +79,7 @@ class CrossTabFeatureIntegrationTests(TestCase):
         )
         DriverSalaryPackage.objects.create(
             driver=self.driver,
-            wage_type="daily",
-            basic=Decimal("500.00"),
+            basic=Decimal("15000.00"),
             hra=Decimal("0.00"),
             convenience=Decimal("0.00"),
             other_allowance=Decimal("0.00"),
@@ -92,38 +91,114 @@ class CrossTabFeatureIntegrationTests(TestCase):
 
         run_nov = run_monthly_payroll(202611, self.b1.id, None, self.admin)
         run_dec = run_monthly_payroll(202612, self.b1.id, None, self.admin)
-        self.assertEqual(run_nov.lines.get(driver=self.driver).days_pay, Decimal("14500.00"))  # 29 * 500
-        self.assertEqual(run_dec.lines.get(driver=self.driver).days_pay, Decimal("15000.00"))  # 30 * 500
+        self.assertEqual(run_nov.lines.get(driver=self.driver).days_pay, Decimal("14500.00"))  # 15000 * 29/30
+        self.assertEqual(run_dec.lines.get(driver=self.driver).days_pay, Decimal("14516.13"))  # 15000 * 30/31
 
-        # 1. Create cross-month leave (2026-11-30 to 2026-12-01) -> BOTH Nov and Dec unlocked runs update
-        res_create = self.client.post(
-            "/v1/admin/leaves/calendar",
-            {
-                "driver_id": self.driver.id,
-                "from_date": "2026-11-30",
-                "to_date": "2026-12-01",
-                "leave_type": "CL",
-            },
-            format="json",
-        )
-        self.assertEqual(res_create.status_code, 201)
-        leave_id = res_create.data["id"]
-        self.assertEqual(run_nov.lines.get(driver=self.driver).days_pay, Decimal("15000.00"))  # 30 * 500
-        self.assertEqual(run_dec.lines.get(driver=self.driver).days_pay, Decimal("15500.00"))  # 31 * 500
+        from unittest.mock import patch
+        with patch("apps.chauffeur_management.leave.views.ist_today", return_value=date(2026, 11, 20)):
+            # 1. Create cross-month leave (2026-11-30 to 2026-12-01) -> BOTH Nov and Dec unlocked runs update
+            res_create = self.client.post(
+                "/v1/admin/leaves/calendar",
+                {
+                    "driver_id": self.driver.id,
+                    "from_date": "2026-11-30",
+                    "to_date": "2026-12-01",
+                    "leave_type": "CL",
+                },
+                format="json",
+            )
+            self.assertEqual(res_create.status_code, 201)
+            leave_id = res_create.data["id"]
+            self.assertEqual(run_nov.lines.get(driver=self.driver).days_pay, Decimal("15000.00"))
+            self.assertEqual(run_dec.lines.get(driver=self.driver).days_pay, Decimal("15000.00"))
 
-        # 2. Edit leave to Dec-only (2026-12-01 to 2026-12-01) -> old month Nov must revert to 29 * 500
-        res_patch = self.client.patch(
-            f"/v1/admin/leaves/calendar/{leave_id}",
-            {"from_date": "2026-12-01", "to_date": "2026-12-01"},
-            format="json",
-        )
-        self.assertEqual(res_patch.status_code, 200)
-        self.assertEqual(run_nov.lines.get(driver=self.driver).days_pay, Decimal("14500.00"))
-        self.assertEqual(run_dec.lines.get(driver=self.driver).days_pay, Decimal("15500.00"))
+            # 2. Edit leave to Dec-only (2026-12-01 to 2026-12-01) -> old month Nov must revert to 14500.00
+            res_patch = self.client.patch(
+                f"/v1/admin/leaves/calendar/{leave_id}",
+                {"from_date": "2026-12-01", "to_date": "2026-12-01"},
+                format="json",
+            )
+            self.assertEqual(res_patch.status_code, 200)
+            self.assertEqual(run_nov.lines.get(driver=self.driver).days_pay, Decimal("14500.00"))
+            self.assertEqual(run_dec.lines.get(driver=self.driver).days_pay, Decimal("15000.00"))
 
-        # 3. Lock Dec run, then delete leave -> locked Dec run must NOT change
-        run_dec.status = PayrollRunStatus.LOCKED
-        run_dec.save(update_fields=["status"])
-        res_del = self.client.delete(f"/v1/admin/leaves/calendar/{leave_id}")
-        self.assertEqual(res_del.status_code, 200)
-        self.assertEqual(run_dec.lines.get(driver=self.driver).days_pay, Decimal("15500.00"))
+            # 3. Lock Dec run, then delete leave -> locked Dec run must NOT change
+            run_dec.status = PayrollRunStatus.LOCKED
+            run_dec.save(update_fields=["status"])
+            res_del = self.client.delete(f"/v1/admin/leaves/calendar/{leave_id}")
+            self.assertEqual(res_del.status_code, 200)
+            self.assertEqual(run_dec.lines.get(driver=self.driver).days_pay, Decimal("15000.00"))
+
+    def test_holiday_dissolves_leave_prev_month_guards_and_app_approver_name(self):
+        from unittest.mock import patch
+        from apps.accounts.models import AdminProfile, User, UserType
+        from apps.chauffeur_management.leave.models import DriverLeave
+        from apps.payroll_processing.models import PayrollRun, PayrollRunStatus
+
+        # Ensure admin has a display name in AdminProfile
+        AdminProfile.objects.update_or_create(user=self.admin, defaults={"name": "Poorva Admin"})
+
+        with patch("apps.chauffeur_management.leave.views.ist_today", return_value=date(2026, 12, 29)), \
+             patch("apps.chauffeur_management.admin_tools.holiday_views.ist_today", return_value=date(2026, 12, 29)):
+            # 1. Admin cannot manually apply leave in previous month (2026-11-15)
+            r_prev = self.client.post(
+                "/v1/admin/leaves/calendar",
+                {"driver_id": self.driver.id, "from_date": "2026-11-15", "to_date": "2026-11-15", "leave_type": "CL"},
+                format="json",
+            )
+            self.assertEqual(r_prev.status_code, 409)
+
+            # 2. Admin applies leave on 2026-12-23..2026-12-25, then Christmas holiday on 2026-12-24 dissolves 24th
+            r_lv = self.client.post(
+                "/v1/admin/leaves/calendar",
+                {"driver_id": self.driver.id, "from_date": "2026-12-23", "to_date": "2026-12-25", "leave_type": "CL"},
+                format="json",
+            )
+            self.assertEqual(r_lv.status_code, 201)
+
+            r_hol = self.client.post(
+                "/v1/admin/attendance-config/holidays",
+                {"date": "2026-12-24", "name": "Christmas", "branch_id": self.b1.id, "is_national": False},
+                format="json",
+            )
+            self.assertEqual(r_hol.status_code, 201)
+            leaves_left = list(DriverLeave.objects.filter(driver=self.driver).order_by("from_date"))
+            self.assertEqual(len(leaves_left), 2)
+            self.assertEqual((leaves_left[0].from_date, leaves_left[0].to_date), (date(2026, 12, 23), date(2026, 12, 23)))
+            self.assertEqual((leaves_left[1].from_date, leaves_left[1].to_date), (date(2026, 12, 25), date(2026, 12, 25)))
+
+            # 3. Admin cannot apply leave on declared holiday 2026-12-24
+            r_on_hol = self.client.post(
+                "/v1/admin/leaves/calendar",
+                {"driver_id": self.driver.id, "from_date": "2026-12-24", "to_date": "2026-12-24", "leave_type": "SL"},
+                format="json",
+            )
+            self.assertEqual(r_on_hol.status_code, 409)
+
+            # 4. Holiday allowed for 1 previous month (Nov 2026) when NOT verified, blocked for Oct 2026, blocked once Nov is VERIFIED
+            r_oct = self.client.post(
+                "/v1/admin/attendance-config/holidays",
+                {"date": "2026-10-15", "name": "Too Old", "branch_id": self.b1.id, "is_national": False},
+                format="json",
+            )
+            self.assertEqual(r_oct.status_code, 409)
+
+            r_nov_ok = self.client.post(
+                "/v1/admin/attendance-config/holidays",
+                {"date": "2026-11-15", "name": "Nov Holiday", "branch_id": self.b1.id, "is_national": False},
+                format="json",
+            )
+            self.assertEqual(r_nov_ok.status_code, 201)
+
+            PayrollRun.objects.create(pay_month=202611, branch=self.b1, status=PayrollRunStatus.VERIFIED, created_by=self.admin)
+            r_nov_blocked = self.client.post(
+                "/v1/admin/attendance-config/holidays",
+                {"date": "2026-11-16", "name": "Nov After Verify", "branch_id": self.b1.id, "is_national": False},
+                format="json",
+            )
+            self.assertEqual(r_nov_blocked.status_code, 409)
+
+        # 5. Driver app leave serializer returns Admin's name (not email) for approved_by_name
+        from apps.chauffeur_management.leave.driver_views import _serialize_driver_leave
+        serialized = _serialize_driver_leave(leaves_left[0])
+        self.assertEqual(serialized["approved_by_name"], "Poorva Admin")

@@ -12,7 +12,6 @@ import { getTodayIst } from '../../utils/dateUtils'
 
 interface DriverSalaryRow {
   driver_id: number
-  wage_type: 'monthly' | 'daily'
   emp_code: string
   name: string
   mobile: string
@@ -28,7 +27,7 @@ interface DriverSalaryRow {
 }
 
 type EditableField = 'basic' | 'hra' | 'convenience' | 'other_allowance'
-type PendingDriverEdits = Partial<Record<EditableField, number>> & { wage_type?: 'monthly' | 'daily' }
+type PendingDriverEdits = Partial<Record<EditableField, number>>
 type SortColumn =
   | 'emp_code'
   | 'name'
@@ -112,26 +111,6 @@ export function PayrollInputsSalaryPage() {
         delete nextDriverEdits[field]
       } else {
         nextDriverEdits[field] = numValue
-      }
-      const next = { ...prev }
-      if (Object.keys(nextDriverEdits).length === 0) {
-        delete next[driverId]
-      } else {
-        next[driverId] = nextDriverEdits
-      }
-      return next
-    })
-  }
-
-  const stageWageType = (driverId: number, wageType: 'monthly' | 'daily') => {
-    const orig = drivers.find((d) => d.driver_id === driverId)
-    if (!orig) return
-    setPendingEdits((prev) => {
-      const nextDriverEdits = { ...(prev[driverId] || {}) }
-      if ((orig.wage_type || 'monthly') === wageType) {
-        delete nextDriverEdits.wage_type
-      } else {
-        nextDriverEdits.wage_type = wageType
       }
       const next = { ...prev }
       if (Object.keys(nextDriverEdits).length === 0) {
@@ -365,10 +344,6 @@ export function PayrollInputsSalaryPage() {
                   <span>Category</span>
                 </th>
 
-                <th className="bg-[#eef2f6] py-3 px-4 w-28 border-r border-slate-300/80">
-                  <span>Wage Type</span>
-                </th>
-
                 <th
                   onClick={() => handleSort('basic')}
                   className="bg-[#eef2f6] py-3 px-4 text-right w-32 border-r border-slate-300/80 cursor-pointer hover:bg-[#e4ebf3] transition-colors group"
@@ -424,20 +399,19 @@ export function PayrollInputsSalaryPage() {
             <tbody className="divide-y divide-slate-200 text-[13px] text-slate-800">
               {loading ? (
                 <tr>
-                  <td colSpan={10} className="py-12 text-center text-slate-500">
+                  <td colSpan={9} className="py-12 text-center text-slate-500">
                     Loading salary packages...
                   </td>
                 </tr>
               ) : processedDrivers.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="py-12 text-center text-slate-500">
+                  <td colSpan={9} className="py-12 text-center text-slate-500">
                     No drivers found for the selected filters.
                   </td>
                 </tr>
               ) : (
                 processedDrivers.map((d) => {
                   const edits = pendingEdits[d.driver_id] || {}
-                  const dispWageType: 'monthly' | 'daily' = edits.wage_type ?? (d.wage_type || 'monthly')
                   const dispBasic = edits.basic ?? d.basic
                   const dispHra = edits.hra ?? d.hra
                   const dispConv = edits.convenience ?? d.convenience
@@ -457,21 +431,6 @@ export function PayrollInputsSalaryPage() {
                     </td>
                     <td className="py-2.5 px-4 border-r border-slate-200/80 text-slate-600">
                       {d.category_name || '—'}
-                    </td>
-                    <td className={`py-2.5 px-3 border-r border-slate-200/80 ${edits.wage_type !== undefined ? 'bg-amber-50/80' : ''}`}>
-                      {canEdit ? (
-                        <select
-                          aria-label={`Wage type for ${d.name}`}
-                          value={dispWageType}
-                          onChange={(e) => stageWageType(d.driver_id, e.target.value as 'monthly' | 'daily')}
-                          className="h-8 px-2 text-[12px] bg-white border border-slate-300 rounded-[5px] text-slate-800 focus:outline-none focus:border-slate-500"
-                        >
-                          <option value="monthly">Monthly</option>
-                          <option value="daily">Daily</option>
-                        </select>
-                      ) : (
-                        <span className="capitalize">{dispWageType}</span>
-                      )}
                     </td>
                     <td className={`py-2.5 px-4 border-r border-slate-200/80 text-right tabular-nums ${edits.basic !== undefined ? 'bg-amber-50/80' : ''}`}>
                       {canEdit ? (
